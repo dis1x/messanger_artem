@@ -23,6 +23,7 @@ database.exec(`
     avatar_path TEXT,
     status TEXT NOT NULL DEFAULT 'offline',
     study_group TEXT,
+    must_reset_password INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
   CREATE TABLE IF NOT EXISTS sessions (
@@ -84,6 +85,9 @@ database.exec(`
 `)
 
 try { database.exec('ALTER TABLE chats ADD COLUMN avatar_path TEXT') } catch (error) {
+  if (!String(error.message).includes('duplicate column name')) throw error
+}
+try { database.exec('ALTER TABLE users ADD COLUMN must_reset_password INTEGER NOT NULL DEFAULT 0') } catch (error) {
   if (!String(error.message).includes('duplicate column name')) throw error
 }
 

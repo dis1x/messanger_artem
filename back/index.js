@@ -94,9 +94,32 @@ app.post('/api/auth/login', async (request, response) => {
     database.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(user.id)
     user = database.prepare('SELECT * FROM users WHERE id = ?').get(user.id)
   }
+  if (user.must_reset_password) {
+    const resetToken = jwt.sign({ sub: user.id, purpose: 'password-reset' }, jwtSecret, { expiresIn: '15m' })
+    return response.status(409).json({ error: 'Требуется новый пароль', requiresPasswordReset: true, resetToken })
+  }
   const token = issueToken(user)
   createSession(user, token)
   response.json({ token, user: publicUser(user) })
+})
+
+app.post('/api/auth/reset-password', async (request, response) => {
+  const { resetToken, password, confirmPassword } = request.body || {}
+  if (typeof password !== 'string' || password.length < 8 || password !== confirmPassword) {
+    return response.status(400).json({ error: 'Пароли должны совпадать и содержать минимум 8 символов' })
+  }
+  try {
+    const claims = jwt.verify(String(resetToken || ''), jwtSecret)
+    if (claims.purpose !== 'password-reset') throw new Error('Invalid reset token')
+    const hash = await bcrypt.hash(password, 12)
+    database.prepare('UPDATE users SET password_hash = ?, must_reset_password = 0 WHERE id = ?').run(hash, claims.sub)
+    const user = database.prepare('SELECT * FROM users WHERE id = ?').get(claims.sub)
+    const token = issueToken(user)
+    createSession(user, token)
+    response.json({ token, user: publicUser(user) })
+  } catch {
+    response.status(401).json({ error: 'Запрос сброса пароля больше не действителен. Войдите повторно.' })
+  }
 })
 
 app.post('/api/auth/logout', auth, (request, response) => {
@@ -155,6 +178,22 @@ app.patch('/api/admin/users/:userId/password', auth, async (request, response) =
   response.status(204).end()
 })
 
+app.post('/api/admin/users/:userId/reset-password', auth, (request, response) => {
+  if (request.user.email.toLowerCase() !== adminEmail || request.user.role !== 'admin') return response.status(403).json({ error: 'Недостаточно прав' })
+  const userId = Number(request.params.userId)
+  const result = database.prepare('UPDATE users SET must_reset_password = 1 WHERE id = ?').run(userId)
+  if (!result.changes) return response.status(404).json({ error: 'Пользователь не найден' })
+  database.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId)
+  response.status(204).end()
+})
+
+app.delete('/api/admin/users/:userId/avatar', auth, (request, response) => {
+  if (request.user.email.toLowerCase() !== adminEmail || request.user.role !== 'admin') return response.status(403).json({ error: 'Недостаточно прав' })
+  const result = database.prepare('UPDATE users SET avatar_path = NULL WHERE id = ?').run(Number(request.params.userId))
+  if (!result.changes) return response.status(404).json({ error: 'Пользователь не найден' })
+  response.status(204).end()
+})
+
 app.get('/api/admin/logs', auth, (request, response) => {
   if (request.user.email.toLowerCase() !== adminEmail || request.user.role !== 'admin') return response.status(403).json({ error: 'Недостаточно прав' })
   response.json({ logs: database.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 100').all() })
@@ -188,7 +227,13 @@ app.get('/api/chats/:chatId/messages', auth, (request, response) => {
     WHERE m.chat_id = ?
     ORDER BY m.created_at ASC, m.id ASC
   `).all(chatId)
-  response.json({ messages })
+  const pinnedMessages = database.prepare(`
+    SELECT m.id, m.chat_id, m.author_id, m.text, m.status, m.edited, m.deleted, m.pinned, m.created_at,
+           u.name AS author_name, u.email AS author_email
+    FROM messages m JOIN users u ON u.id = m.author_id
+    WHERE m.chat_id = ? AND m.pinned = 1 ORDER BY m.created_at ASC, m.id ASC
+  `).all(chatId)
+  response.json({ messages, pinnedMessages })
 })
 
 app.patch('/api/chats/:chatId', auth, upload.single('avatar'), (request, response) => {
@@ -203,18 +248,62 @@ app.patch('/api/chats/:chatId', auth, upload.single('avatar'), (request, respons
   response.json({ chat: database.prepare('SELECT * FROM chats WHERE id = ?').get(chatId) })
 })
 
+app.delete('/api/chats/:chatId/avatar', auth, (request, response) => {
+  const chatId = Number(request.params.chatId)
+  const chat = database.prepare('SELECT id, created_by FROM chats WHERE id = ?').get(chatId)
+  if (!chat) return response.status(404).json({ error: 'Чат не найден' })
+  if (chat.created_by !== request.user.sub) return response.status(403).json({ error: 'Изменять чат может только владелец' })
+  database.prepare('UPDATE chats SET avatar_path = NULL WHERE id = ?').run(chatId)
+  response.status(204).end()
+})
+
 app.post('/api/messages/:messageId/pin', auth, (request, response) => {
   const messageId = Number(request.params.messageId)
   const message = database.prepare('SELECT m.*, c.created_by, c.type FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.id = ?').get(messageId)
   if (!message) return response.status(404).json({ error: 'Сообщение не найдено' })
-  if (message.created_by !== request.user.sub) return response.status(403).json({ error: 'Закреплять сообщения может только владелец' })
+  const member = database.prepare('SELECT 1 FROM chat_members WHERE chat_id = ? AND user_id = ?').get(message.chat_id, request.user.sub)
+  if (!member) return response.status(403).json({ error: 'Нет доступа к этому чату' })
+  if (message.type !== 'private' && message.created_by !== request.user.sub) return response.status(403).json({ error: 'Закреплять сообщения может только владелец' })
   database.prepare('UPDATE messages SET pinned = CASE pinned WHEN 1 THEN 0 ELSE 1 END WHERE id = ?').run(messageId)
   response.json({ pinned: Boolean(database.prepare('SELECT pinned FROM messages WHERE id = ?').get(messageId).pinned) })
+})
+
+app.delete('/api/messages/:messageId', auth, (request, response) => {
+  const messageId = Number(request.params.messageId)
+  const message = database.prepare('SELECT id, author_id FROM messages WHERE id = ?').get(messageId)
+  if (!message) return response.status(404).json({ error: 'Сообщение не найдено' })
+  if (message.author_id !== request.user.sub && request.user.role !== 'admin') return response.status(403).json({ error: 'Удалять можно только свои сообщения' })
+  database.prepare("UPDATE messages SET deleted = 1, text = '' WHERE id = ?").run(messageId)
+  response.status(204).end()
+})
+
+app.patch('/api/messages/:messageId', auth, (request, response) => {
+  const messageId = Number(request.params.messageId)
+  const text = typeof request.body?.text === 'string' ? request.body.text.trim() : ''
+  if (!text || text.length > 10000) return response.status(400).json({ error: 'Текст сообщения должен содержать от 1 до 10000 символов' })
+  const message = database.prepare('SELECT id, author_id FROM messages WHERE id = ?').get(messageId)
+  if (!message) return response.status(404).json({ error: 'Сообщение не найдено' })
+  if (message.author_id !== request.user.sub && request.user.role !== 'admin') return response.status(403).json({ error: 'Изменять можно только свои сообщения' })
+  database.prepare('UPDATE messages SET text = ?, edited = 1 WHERE id = ?').run(text, messageId)
+  const updated = database.prepare(`
+    SELECT m.id, m.chat_id, m.author_id, m.text, m.status, m.edited, m.deleted, m.pinned, m.created_at,
+           u.name AS author_name, u.email AS author_email
+    FROM messages m JOIN users u ON u.id = m.author_id WHERE m.id = ?
+  `).get(messageId)
+  response.json({ message: updated })
 })
 
 app.get('/api/admin/users/:userId/chats', auth, (request, response) => {
   if (request.user.role !== 'admin') return response.status(403).json({ error: 'Недостаточно прав' })
   const chats = database.prepare('SELECT c.* FROM chats c JOIN chat_members cm ON cm.chat_id = c.id WHERE cm.user_id = ? ORDER BY c.created_at DESC').all(Number(request.params.userId))
+  response.json({ chats })
+})
+
+app.get('/api/admin/chats', auth, (request, response) => {
+  if (request.user.email.toLowerCase() !== adminEmail || request.user.role !== 'admin') return response.status(403).json({ error: 'Недостаточно прав' })
+  const chats = request.query.userId
+    ? database.prepare('SELECT c.* FROM chats c JOIN chat_members cm ON cm.chat_id = c.id WHERE cm.user_id = ? ORDER BY c.created_at DESC').all(Number(request.query.userId))
+    : database.prepare('SELECT * FROM chats ORDER BY created_at DESC').all()
   response.json({ chats })
 })
 

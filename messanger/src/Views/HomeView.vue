@@ -5,17 +5,22 @@ type Chat = {
   id: number; name: string; preview: string; time: string; initials: string; kind: 'chat' | 'group' | 'channel'; 
   created_by?: number; avatar_path?: string | null }
 type User = { id: number; name: string; email: string; role: string }
-type Message = { id?: number; chat_id?: number; author_id: number; author_name?: string; text: string; created_at: string; pinned?: number; own?: boolean }
+type Message = { id?: number; chat_id?: number; author_id: number; author_name?: string; text: string; created_at: string; pinned?: number; edited?: number; own?: boolean }
 
 const isMenuOpen = ref(false)
 const clount_cl = ref(0)
 const creationType = ref<'' | 'chat' | 'group' | 'channel'>('')
 const search = ref('')
+const messageSearch = ref('')
+const isMessageSearchOpen = ref(false)
 const selectedChatId = ref<number | null>(null)
 const chats = ref<Chat[]>([])
 const messageText = ref('')
+const editingMessageId = ref<number | null>(null)
 const messages = ref<Message[]>([])
+const pinnedMessages = ref<Message[]>([])
 const messageError = ref('')
+const selectedMessageId = ref<number | null>(null)
 const avatarInput = ref<HTMLInputElement | null>(null)
 const chatMenuOpen = ref(false)
 const chatName = ref('')
@@ -25,6 +30,7 @@ let socket: WebSocket | null = null
 const userName = ref(sessionStorage.getItem('messenger-user-mode') === 'guest' ? 'Гость' : 'Пользователь')
 const userEmail = ref('')
 const userNickname = ref(userName.value)
+const currentUserId = ref(0)
 const users = ref<User[]>([])
 const selectedUserIds = ref<number[]>([])
 const creationName = ref('')
@@ -44,11 +50,13 @@ const isAdmin = computed(() => {
   } catch { return false }
 })
 
-const visibleChats = computed(() => chats.value.filter((chat) => chat.name.toLowerCase().includes(search.value.toLowerCase())))
+const visibleChats = computed(() => chats.value.filter((chat) => chat.name.toLowerCase().includes(search.value.toLowerCase()) || chat.preview.toLowerCase().includes(search.value.toLowerCase())))
+const visibleMessages = computed(() => messages.value.filter((message) => !messageSearch.value || message.text.toLowerCase().includes(messageSearch.value.toLowerCase())))
 const visibleUsers = computed(() => users.value.filter((user) => `${user.name} ${user.email}`.toLowerCase().includes(userSearch.value.toLowerCase())))
 const selectedChat = computed(() => chats.value.find((chat) => chat.id === selectedChatId.value) ?? null)
 
 onMounted(async () => {
+  document.addEventListener('pointerdown', handleOutsideClick)
   const token = sessionStorage.getItem('art-token')
   if (!token) return
   const meResponse = await fetch('/api/me', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
@@ -58,6 +66,7 @@ onMounted(async () => {
       userName.value = me.user.name || userName.value
       userNickname.value = me.user.name || userNickname.value
       userEmail.value = me.user.email || userEmail.value
+      currentUserId.value = Number((me.user as { id?: number }).id || 0)
       sessionStorage.setItem('art-user', JSON.stringify(me.user))
     }
   }
@@ -75,15 +84,52 @@ onMounted(async () => {
   chats.value = payload.chats.map((chat) => ({ id: chat.id, name: chat.name || 'Личный чат', preview: '', time: '', initials: (chat.name || 'Ч').slice(0, 2).toUpperCase(), kind: chat.type === 'private' ? 'chat' : chat.type as Chat['kind'], created_by: chat.created_by, avatar_path: chat.avatar_path }))
 })
 
-onUnmounted(() => socket?.close())
+onUnmounted(() => {
+  socket?.close()
+  document.removeEventListener('pointerdown', handleOutsideClick)
+})
+
+function handleOutsideClick(event: PointerEvent) {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (!target.closest('.conversation-tools')) chatMenuOpen.value = false
+  if (!target.closest('.message-wrap')) selectedMessageId.value = null
+}
 
 function sendMessage() {
   messageError.value = ''
   if (!selectedChat.value) return
   if (!socket || socket.readyState !== WebSocket.OPEN) { messageError.value = 'Соединение с сервером не установлено'; return }
   if (!messageText.value.trim()) return
+  if (editingMessageId.value) {
+    void editMessage()
+    return
+  }
   socket.send(JSON.stringify({ chatId: selectedChat.value.id, text: messageText.value.trim() }))
   messageText.value = ''
+}
+
+function startEditing(message: Message) {
+  if (!message.id || !message.own) return
+  editingMessageId.value = message.id
+  messageText.value = message.text
+  messageError.value = ''
+}
+
+function cancelEditing() {
+  editingMessageId.value = null
+  messageText.value = ''
+}
+
+async function editMessage() {
+  const message = messages.value.find((item) => item.id === editingMessageId.value)
+  const token = sessionStorage.getItem('art-token')
+  if (!message || !token || !messageText.value.trim()) return
+  const response = await fetch(`/api/messages/${message.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ text: messageText.value.trim() }) }).catch(() => null)
+  const payload = response ? await response.json().catch(() => ({})) as { message?: Message; error?: string } : {}
+  if (!response?.ok || !payload.message) { messageError.value = payload.error || 'Не удалось изменить сообщение'; return }
+  Object.assign(message, payload.message, { own: true })
+  cancelEditing()
 }
 
 async function togglePin(message: Message) {
@@ -93,6 +139,22 @@ async function togglePin(message: Message) {
   if (!response?.ok) { messageError.value = 'Закреплять сообщения может только владелец'; return }
   const payload = await response.json() as { pinned: boolean }
   message.pinned = payload.pinned ? 1 : 0
+  pinnedMessages.value = messages.value.filter((item) => item.pinned)
+}
+
+async function deleteMessage(message: Message) {
+  if (!message.id) return
+  const token = sessionStorage.getItem('art-token') || ''
+  const response = await fetch(`/api/messages/${message.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+  if (!response?.ok) { messageError.value = 'Не удалось удалить сообщение'; return }
+  messages.value = messages.value.filter((item) => item.id !== message.id)
+  pinnedMessages.value = pinnedMessages.value.filter((item) => item.id !== message.id)
+  selectedMessageId.value = null
+}
+
+function scrollToMessage(messageId?: number) {
+  if (!messageId) return
+  document.getElementById(`message-${messageId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
 async function saveChatSettings() {
@@ -120,9 +182,20 @@ async function saveChatSettings() {
   chatMenuOpen.value = false
 }
 
+async function resetChatAvatar() {
+  if (!selectedChat.value) return
+  const token = sessionStorage.getItem('art-token') || ''
+  const response = await fetch(`/api/chats/${selectedChat.value.id}/avatar`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+  if (!response?.ok) { chatEditError.value = 'Не удалось удалить изображение чата'; return }
+  const chat = chats.value.find((item) => item.id === selectedChat.value?.id)
+  if (chat) chat.avatar_path = null
+  chatEditError.value = 'Изображение чата удалено'
+}
+
 async function selectChat(chatId: number) {
   selectedChatId.value = chatId
   messages.value = []
+  pinnedMessages.value = []
   messageError.value = ''
   const token = sessionStorage.getItem('art-token')
   if (!token) return
@@ -132,10 +205,13 @@ async function selectChat(chatId: number) {
     messageError.value = 'Не удалось загрузить сообщения'; 
     return 
   }
-  const payload = await response.json() as { messages: Message[] }
+  const payload = await response.json() as { messages: Message[]; pinnedMessages?: Message[] }
   messages.value = payload.messages.map((message) => ({
      ...message, own: message.author_id === Number(JSON.parse(atob(token.split('.')[1])).sub) 
     }))
+  pinnedMessages.value = (payload.pinnedMessages || []).map((message) => ({
+    ...message, own: message.author_id === Number(JSON.parse(atob(token.split('.')[1])).sub)
+  }))
 }
 
 function openAvatarPicker() {
@@ -249,11 +325,11 @@ async function createChat() {
     </aside>
 
     <section class="conversation">
-      <header class="conversation-header" v-if="selectedChat"><span class="avatar header-avatar">{{ selectedChat.initials }}</span><span><strong>{{ selectedChat.name }}</strong><small>{{ selectedChat.kind === 'channel' ? 'Канал дисциплины' : 'Участники чата' }}</small></span><div class="conversation-tools"><button>⌕</button><button @click="chatMenuOpen = !chatMenuOpen">•••</button><div v-if="chatMenuOpen" class="chat-menu"><strong>Настройки чата</strong><label>Название<input v-model="chatName" :placeholder="selectedChat.name"></label><label class="chat-avatar-picker">Изображение<input ref="chatAvatarInput" type="file" accept="image/*"></label><p v-if="chatEditError">{{ chatEditError }}</p><button @click="chatName = selectedChat?.name || ''; chatEditError = ''">Сбросить</button><button class="chat-menu-save" @click="saveChatSettings">Сохранить</button></div></div></header>
-      <header class="conversation-header empty-header" v-else><span>Рабочее пространство</span></header>
-      <div v-if="selectedChat" class="messages"><div v-if="!messages.length" class="message-placeholder"><span>◌</span><h2>Переписка пока пустая</h2><p>Напишите первое сообщение.</p></div><div v-for="message in messages" :key="message.id || message.created_at" class="message" :class="{ own: message.own }"><span v-if="!message.own" class="message-author">{{ message.author_name || 'Пользователь' }}</span><p>{{ message.text }}</p><button class="pin-button" @click="togglePin(message)">{{ message.pinned ? 'Открепить' : 'Закрепить' }}</button><span v-if="message.pinned" class="pinned-label">📌 Закреплено</span><time>{{ new Date(message.created_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) }}</time></div></div>
+      <header class="conversation-header" v-if="selectedChat"><span class="avatar header-avatar">{{ selectedChat.initials }}</span><span v-if="!isMessageSearchOpen"><strong>{{ selectedChat.name }}</strong><small>{{ selectedChat.kind === 'channel' ? (selectedChat.created_by === currentUserId ? 'Канал · публикация владельца' : 'Канал · писать может только владелец') : 'Участники чата' }}</small></span><div v-else class="header-search"><input v-model="messageSearch" autofocus placeholder="Поиск в сообщениях..."><button aria-label="Закрыть поиск" @click="isMessageSearchOpen = false; messageSearch = ''">×</button></div><div class="conversation-tools"><button v-if="!isMessageSearchOpen" aria-label="Поиск по сообщениям" @click="isMessageSearchOpen = true">⌕</button><button v-if="isMessageSearchOpen" aria-label="Закрыть поиск" @click="isMessageSearchOpen = false; messageSearch = ''">×</button><button @click="chatMenuOpen = !chatMenuOpen">•••</button><div v-if="chatMenuOpen" class="chat-menu"><strong>Настройки чата</strong><label>Название<input v-model="chatName" :placeholder="selectedChat.name"></label><label class="chat-avatar-picker">Изображение<input ref="chatAvatarInput" type="file" accept="image/*"></label><p v-if="chatEditError">{{ chatEditError }}</p><button v-if="selectedChat.created_by === currentUserId" class="chat-avatar-reset" @click="resetChatAvatar">Удалить изображение</button><button @click="chatName = selectedChat?.name || ''; chatEditError = ''">Сбросить</button><button class="chat-menu-save" @click="saveChatSettings">Сохранить</button></div></div></header>
+      <div v-if="selectedChat && pinnedMessages.length" class="pinned-strip"><span>📌 Закреплено</span><button v-for="pinned in pinnedMessages" :key="pinned.id" @click="scrollToMessage(pinned.id)">{{ pinned.text }}</button></div>
+      <div v-if="selectedChat" class="messages" @click.self="selectedMessageId = null"><div v-if="!visibleMessages.length" class="message-placeholder"><span>◌</span><h2>{{ messageSearch ? 'Совпадений нет' : 'Переписка пока пустая' }}</h2><p>{{ messageSearch ? 'Измените запрос поиска.' : 'Напишите первое сообщение.' }}</p></div><div v-for="message in visibleMessages" :id="`message-${message.id}`" :key="message.id || message.created_at" class="message-wrap" :class="{ 'is-selected': selectedMessageId === message.id }" @click="selectedMessageId = message.id || null"><div class="message" :class="{ own: message.own }"><span v-if="!message.own" class="message-author">{{ message.author_name || 'Пользователь' }}</span><p>{{ message.text }}</p><span v-if="message.edited" class="edited-label">изменено</span><span v-if="message.pinned" class="pinned-label">📌 Закреплено</span><time>{{ new Date(message.created_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) }}</time></div><div v-if="selectedMessageId === message.id" class="message-actions"><button v-if="message.own" class="pin-button" @click.stop="startEditing(message)">Изменить</button><button v-if="message.own || selectedChat.kind === 'chat' || selectedChat.created_by === currentUserId" class="pin-button" @click.stop="deleteMessage(message)">Удалить</button><button v-if="selectedChat.kind === 'chat' || selectedChat.created_by === currentUserId" class="pin-button" @click.stop="togglePin(message)">{{ message.pinned ? 'Открепить' : 'Закрепить' }}</button></div></div></div>
       <div v-else class="message-placeholder"><span>▱</span><h2>Выберите чат</h2><p>Выберите чат из списка или создайте новый.</p></div>
-      <p v-if="messageError" class="message-error">{{ messageError }}</p><form class="composer" @submit.prevent="sendMessage"><input v-model="messageText" :disabled="!selectedChat" placeholder="Написать сообщение..."><button type="button" aria-label="Стикеры">☺</button><button class="send-button" type="submit" :disabled="!selectedChat">↑</button></form>
+      <p v-if="messageError" class="message-error">{{ messageError }}</p><form class="composer" @submit.prevent="sendMessage"><span v-if="editingMessageId" class="editing-label">Редактирование <button type="button" @click="cancelEditing">×</button></span><input v-model="messageText" :disabled="!selectedChat || (selectedChat.kind === 'channel' && selectedChat.created_by !== currentUserId)" :placeholder="selectedChat?.kind === 'channel' && selectedChat.created_by !== currentUserId ? 'Писать может только владелец канала' : editingMessageId ? 'Изменить сообщение...' : 'Написать сообщение...'"><button type="button" aria-label="Стикеры" :disabled="!selectedChat || (selectedChat.kind === 'channel' && selectedChat.created_by !== currentUserId)">☺</button><button class="send-button" type="submit" :disabled="!selectedChat || (selectedChat.kind === 'channel' && selectedChat.created_by !== currentUserId)">{{ editingMessageId ? '✓' : '↑' }}</button></form>
     </section>
 
     <div v-if="creationType" class="modal-layer" @click.self="creationType = ''"><section class="creation-modal"><button class="close-modal" @click="creationType = ''">×</button><span class="modal-icon">{{ creationType === 'channel' ? '▣' : creationType === 'group' ? '♧' : '＋' }}</span><h2>{{ creationType === 'channel' ? 'Создать канал' : creationType === 'group' ? 'Создать группу' : 'Создать чат' }}</h2><p>{{ creationType === 'channel' ? 'Канал дисциплины доступен преподавателям.' : creationType === 'group' ? 'Общая группа для учеников.' : 'Выберите пользователя для личной переписки.' }}</p><div v-if="creationType !== 'chat'" class="modal-fields"><label>Название<input v-model="creationName" :placeholder="creationType === 'channel' ? 'Название дисциплины' : 'Название группы'"></label></div><div class="modal-users"><label class="users-search"><span>⌕</span><input v-model="userSearch" placeholder="Поиск по имени или почте..."></label><p v-if="usersLoading" class="empty-modal">Загрузка пользователей...</p><label v-for="user in visibleUsers" :key="user.id" class="modal-user" :class="{ selected: selectedUserIds.includes(user.id) }"><input type="checkbox" :checked="selectedUserIds.includes(user.id)" @change="toggleUser(user.id)"><span class="modal-user-avatar">{{ (user.name || user.email).slice(0, 1).toUpperCase() }}</span><span><strong>{{ user.name || 'Без имени' }}</strong><small>{{ user.email }} · {{ user.role }}</small></span></label><p v-if="!usersLoading && !visibleUsers.length" class="empty-modal">Подходящих пользователей нет.</p></div><p v-if="creationError" class="creation-error">{{ creationError }}</p><button class="primary-button" @click="createChat">Создать</button></section></div>
@@ -287,6 +363,9 @@ async function createChat() {
 .message-author{color:#8797bd;font-size:10px;margin:0 0 5px}
 .message p{margin:0;padding:10px 13px;border-radius:5px 13px 13px 13px;background:#111c36;color:#dce4fb;font-size:12px;line-height:1.5}
 .message.own p{border-radius:13px 5px 13px 13px;background:#243ec4;color:#fff}.message time{margin-top:4px;color:#6f7e9f;font-size:9px}
+.message-actions{display:flex;gap:8px}.edited-label{margin-top:4px;color:#7382a6;font-size:9px}.editing-label{position:absolute;top:-21px;left:0;color:#aab7df;font-size:10px}.editing-label button{border:0;background:none;color:#ff9aa7;cursor:pointer}.composer{position:relative}
+.pinned-strip{display:flex;align-items:center;gap:8px;min-height:38px;padding:6px 24px;border-bottom:1px solid var(--border);background:#111b34;overflow:auto}.pinned-strip>span{white-space:nowrap;color:#e6bd61;font-size:10px}.pinned-strip button{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;border-left:1px solid #304064;background:none;color:#b8c5e5;padding-left:9px;font:10px Inter;cursor:pointer}.message.selected{outline:none}.message-actions{min-height:18px}
+.home{height:100dvh;min-height:0;overflow:hidden}.conversation{height:100dvh;min-height:0;overflow:hidden}.messages{display:flex;flex:1 1 0;flex-direction:column;min-height:0;max-height:none;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}.message-search{position:sticky;top:0;z-index:2;display:flex;flex:none;align-items:center;gap:8px;height:36px;margin:-8px 0 18px;padding:0 10px;border:1px solid var(--border);border-radius:8px;background:#0d1429;color:#8594b7}.message-search input{width:100%;border:0;outline:0;background:transparent;color:var(--text);font:11px Inter}.message-wrap{position:relative;display:flex;flex:none;flex-direction:column;max-width:100%;margin-bottom:12px}.message-wrap .message{max-width:75%;margin:0}.message-wrap .message.own{align-self:flex-end}.message-actions{position:absolute;z-index:3;top:-28px;right:10px;display:flex;gap:4px;padding:4px 6px;border:1px solid #34436a;border-radius:8px;background:#121d38;box-shadow:0 6px 20px #0007}.message-wrap:not(.is-selected) .message-actions{display:none}.message-actions .pin-button{margin:0;padding:5px 7px;border-radius:5px}.message-actions .pin-button:hover{background:#263760}.message-search+div.message-placeholder{flex:1}.message-error{flex:none}.composer{flex:none}.conversation-header,.pinned-strip{flex:none}.chat-row{user-select:none}.chat-avatar-reset{color:#ff9aa7!important}.header-search{display:flex;align-items:center;gap:8px;flex:1;min-width:0}.header-search input{width:100%;height:36px;border:1px solid var(--border);border-radius:8px;outline:0;background:#080e20;color:var(--text);padding:0 10px;font:11px Inter}.header-search button{flex:none!important}
 .pin-button{border:0;background:none;color:#7f91c5;font:9px Inter;cursor:pointer;margin-top:4px}
 .pinned-label{color:#e6bd61;font-size:9px;margin-top:4px}
 .message-error{margin:0;padding:8px 34px;color:#ff8f9f;background:#171326;font-size:10px}

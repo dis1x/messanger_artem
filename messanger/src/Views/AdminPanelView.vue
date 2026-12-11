@@ -69,6 +69,22 @@ async function changePassword() {
   saveError.value = 'Пароль изменён, старые сессии пользователя закрыты'
 }
 
+async function resetPassword() {
+  if (!selectedUserData.value) return
+  const token = sessionStorage.getItem('art-token') || ''
+  const response = await fetch(`/api/admin/users/${selectedUserData.value.id}/reset-password`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+  saveError.value = response?.ok ? 'Пароль сброшен. Аккаунт сохранён; при следующем входе пользователь задаст новый пароль.' : 'Не удалось сбросить пароль'
+}
+
+async function removeUserAvatar() {
+  if (!selectedUserData.value) return
+  const token = sessionStorage.getItem('art-token') || ''
+  const response = await fetch(`/api/admin/users/${selectedUserData.value.id}/avatar`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+  if (!response?.ok) { saveError.value = 'Не удалось удалить фото профиля'; return }
+  selectedUserData.value.avatar_path = null
+  saveError.value = 'Фото профиля удалено'
+}
+
 async function openAdminSection(name: string) {
   section.value = name
   sectionData.value = []
@@ -76,6 +92,10 @@ async function openAdminSection(name: string) {
   if (name === 'logs') {
     const response = await fetch('/api/admin/logs', { headers: { Authorization: `Bearer ${token}` } })
     if (response.ok) sectionData.value = (await response.json() as { logs: unknown[] }).logs
+  }
+  if (name === 'groups' && selectedUser.value) {
+    const response = await fetch(`/api/admin/chats?userId=${selectedUser.value}`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+    if (response?.ok) sectionData.value = (await response.json() as { chats: unknown[] }).chats
   }
 }
 
@@ -133,11 +153,12 @@ onMounted(loadUsers)
             </div>
           </div>
           <template v-if="selectedUserData">
-            <div class="selected-profile">
-              <span class="large-avatar">{{ (adminName || selectedUserData.email).slice(0, 1).toUpperCase() }}</span>
-              <h3>{{ adminName || 'Без имени' }}</h3>
-              <p>{{ selectedUserData.email }}</p>
-              <span class="role">{{ roleNames[selectedUserData.role] || selectedUserData.role }}</span>
+             <div class="selected-profile">
+                <img v-if="selectedUserData.avatar_path" class="large-avatar-image" :src="selectedUserData.avatar_path" alt="Фото профиля"><span v-else class="large-avatar">{{ (adminName || selectedUserData.email).slice(0, 1).toUpperCase() }}</span>
+               <h3>{{ adminName || 'Без имени' }}</h3>
+               <p>{{ selectedUserData.email }}</p>
+               <span class="role">{{ roleNames[selectedUserData.role] || selectedUserData.role }}</span>
+               <button v-if="selectedUserData.avatar_path" class="remove-avatar" @click="removeUserAvatar">Удалить фотографию профиля</button>
             </div>
           </template>
           <div v-else class="empty-state">Выберите пользователя</div>
@@ -146,7 +167,7 @@ onMounted(loadUsers)
         <section class="panel channels-panel">
           <div class="panel-title"><div>
             <h2>Чаты и каналы</h2>
-            <p>{{ selectedUserData ? `Пространства пользователя ${selectedUserData.email}` : 'Выберите пользователя, чтобы увидеть его пространства' }}</p>
+             <p>{{ selectedUserData ? `Пространства пользователя ${selectedUserData.email}` : 'Выберите пользователя, чтобы увидеть его пространства' }}</p>
           </div>
         </div>
         <div v-for="chat in userChats" :key="chat.id" class="table-row">
@@ -164,8 +185,8 @@ onMounted(loadUsers)
         </section>
         <section v-if="section" class="panel admin-section-result">
           <div class="panel-title"><div>
-            <h2>{{ section === 'groups' ? 'Группы' : section === 'access' ? 'Права доступа' : 'Логи' }}</h2>
-            <p>{{ section === 'access' ? 'Изменяйте данные выбранного пользователя' : 'Данные загружаются из базы ART' }}</p>
+             <h2>{{ section === 'groups' ? 'Группы и каналы' : section === 'access' ? 'Права доступа' : 'Логи' }}</h2>
+             <p>{{ section === 'access' ? 'Изменяйте данные выбранного пользователя' : section === 'groups' ? 'Чаты и каналы выбранного пользователя' : 'Данные загружаются из базы ART' }}</p>
           </div>
           <button @click="section = ''">×</button>
         </div>
@@ -188,11 +209,13 @@ onMounted(loadUsers)
             <p v-if="saveError" class="save-error">{{ saveError }}</p>
             <div class="access-actions">
               <button class="save-user" @click="saveUser">Сохранить роль и ник</button>
-              <button class="save-user secondary" @click="changePassword">Изменить пароль</button>
+               <button class="save-user secondary" @click="changePassword">Изменить пароль вручную</button>
+               <button class="save-user reset-password" @click="resetPassword">Сбросить пароль при следующем входе</button>
             </div>
           </div>
         </template>
-        <div v-else class="empty-state">{{ sectionData.length ? JSON.stringify(sectionData) : 'Записей пока нет' }}</div>
+         <template v-else-if="section === 'groups'"><div v-if="!selectedUserData" class="empty-state">Сначала выберите пользователя</div><div v-else-if="!sectionData.length" class="empty-state">У пользователя нет чатов и каналов</div><div v-for="chat in sectionData as Chat[]" :key="chat.id" class="table-row"><strong>{{ chat.name || 'Личный чат' }}</strong><span>{{ chat.type === 'channel' ? 'Канал' : chat.type === 'group' ? 'Группа' : 'Личный чат' }}</span><span>{{ chat.discipline || chat.study_group || '' }}</span></div></template>
+         <div v-else class="empty-state">{{ sectionData.length ? JSON.stringify(sectionData) : 'Записей пока нет' }}</div>
       </section>
     </section>
   </main>
@@ -228,6 +251,8 @@ onMounted(loadUsers)
   .user-avatar,.large-avatar{display:grid;place-items:center;border-radius:50%;color:#fff;font-weight:650;flex:none}
   .user-avatar{width:34px;height:34px;background:#3248bb;font-size:9px}
   .large-avatar{width:64px;height:64px;margin:0 auto;background:#3248bb;font-size:18px}
+  .large-avatar-image{display:block;width:64px;height:64px;margin:0 auto;border-radius:50%;object-fit:cover}
+  .remove-avatar{margin-top:10px;border:0;background:none;color:#ff9da8;font:10px Inter;cursor:pointer}
   .user-data{min-width:0;flex:1}.user-data b,.user-data small{display:block}
   .user-data b{font-size:11px}
   .user-data small{font-size:9px;color:#8290b5;margin-top:4px}
@@ -250,6 +275,8 @@ onMounted(loadUsers)
   .access-form input,.access-form select{display:block;width:100%;height:42px;margin-top:7px;box-sizing:border-box;border:1px solid #293657;border-radius:8px;background:#080e20;color:#eef2ff;padding:0 11px;font:11px Inter}
   .admin-password{margin:0 22px;width:calc(100% - 44px);box-sizing:border-box}
   .access-actions{display:grid;gap:8px;margin-top:14px}
+  .access-actions .save-user{width:100%;margin:0}
+  .save-user.reset-password{background:#68425a}
   .save-user{
     width:calc(100% - 44px);
     height:40px;margin:14px 22px 0;border:0;border-radius:8px;background:#1726ad;color:#fff;font:600 10px Inter;cursor:pointer}

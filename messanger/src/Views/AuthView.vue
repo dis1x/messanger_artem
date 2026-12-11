@@ -8,6 +8,8 @@ const password = ref('')
 const confirmPassword = ref('')
 const authError = ref('')
 const isLoading = ref(false)
+const requiresPasswordReset = ref(false)
+const resetToken = ref('')
 const router = useRouter()
 
 function continueAsGuest() {
@@ -20,13 +22,22 @@ function continueAsUser() {
 
 async function submitAuth() {
   authError.value = ''
-  if (isRegistered.value && password.value !== confirmPassword.value) { authError.value = 'Пароли не совпадают'; return }
+  if ((isRegistered.value || requiresPasswordReset.value) && password.value !== confirmPassword.value) { authError.value = 'Пароли не совпадают'; return }
   if (!email.value.trim() || !password.value) { authError.value = 'Введите почту и пароль'; return }
   isLoading.value = true
   try {
-    const endpoint = isRegistered.value ? '/api/auth/register' : '/api/auth/login'
-    const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email.value.trim(), password: password.value }) })
-    const payload = await response.json().catch(() => ({})) as { token?: string; error?: string; user?: { email: string; role: string } }
+    const endpoint = requiresPasswordReset.value ? '/api/auth/reset-password' : isRegistered.value ? '/api/auth/register' : '/api/auth/login'
+    const body = requiresPasswordReset.value ? { resetToken: resetToken.value, password: password.value, confirmPassword: confirmPassword.value } : { email: email.value.trim(), password: password.value }
+    const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const payload = await response.json().catch(() => ({})) as { token?: string; error?: string; requiresPasswordReset?: boolean; resetToken?: string; user?: { email: string; role: string } }
+    if (payload.requiresPasswordReset && payload.resetToken) {
+      requiresPasswordReset.value = true
+      resetToken.value = payload.resetToken
+      authError.value = 'Администратор сбросил пароль. Задайте новый пароль ниже.'
+      password.value = ''
+      confirmPassword.value = ''
+      return
+    }
     if (!response.ok || !payload.token) { authError.value = payload.error || `Сервер отклонил запрос (${response.status})`; return }
     sessionStorage.setItem('art-token', payload.token)
     if (payload.user) sessionStorage.setItem('art-user', JSON.stringify(payload.user))
@@ -49,16 +60,16 @@ async function continueAsGuestAndOpen() {
   <div class="auth">
     <div class="auth-brand"><span>А</span> ART</div>
     <div class="auth-card">
-      <h1>{{ isRegistered ? 'Создать аккаунт' : 'С возвращением' }}</h1>
-      <p class="auth-subtitle">{{ isRegistered ? 'Заполните данные, чтобы начать общаться' : 'Войдите, чтобы продолжить общение' }}</p>
-      <section><p>Электронная почта</p><input v-model="email" type="text" placeholder="name@mer.ci.nsu.ru"/></section>
-      <section><p>Пароль</p><input v-model="password" type="password" placeholder="Введите пароль"/></section>
-      <section v-if="isRegistered"><p>Подтвердите пароль</p><input v-model="confirmPassword" type="password" placeholder="Повторите пароль"/></section>
+      <h1>{{ requiresPasswordReset ? 'Задайте новый пароль' : isRegistered ? 'Создать аккаунт' : 'С возвращением' }}</h1>
+      <p class="auth-subtitle">{{ requiresPasswordReset ? 'Учётная запись сохранена. Придумайте новый пароль.' : isRegistered ? 'Заполните данные, чтобы начать общаться' : 'Войдите, чтобы продолжить общение' }}</p>
+      <section v-if="!requiresPasswordReset"><p>Электронная почта</p><input v-model="email" type="text" placeholder="name@mer.ci.nsu.ru"/></section>
+      <section><p>{{ requiresPasswordReset ? 'Новый пароль' : 'Пароль' }}</p><input v-model="password" type="password" placeholder="Введите пароль"/></section>
+      <section v-if="isRegistered || requiresPasswordReset"><p>Повторите пароль</p><input v-model="confirmPassword" type="password" placeholder="Повторите новый пароль"/></section>
       <p v-if="authError" class="auth-error">{{ authError }}</p>
-      <button class="auth-submit" v-if="!isRegistered" :disabled="isLoading" @click="submitAuth">{{ isLoading ? 'Проверка...' : 'Войти' }} <span>→</span></button>
-      <button class="auth-submit" v-if="isRegistered" :disabled="isLoading" @click="submitAuth">{{ isLoading ? 'Создание...' : 'Зарегистрироваться' }} <span>→</span></button>
-      <button class="guest-button" @click="continueAsGuestAndOpen">Продолжить как гость</button>
-      <div class="auth-switch"><a @click="isRegistered = true" v-if="!isRegistered">Впервые здесь? Создать аккаунт</a><a @click="isRegistered = false" v-if="isRegistered">Уже есть аккаунт? Войти</a></div>
+      <button class="auth-submit" v-if="!isRegistered || requiresPasswordReset" :disabled="isLoading" @click="submitAuth">{{ isLoading ? 'Проверка...' : requiresPasswordReset ? 'Сохранить новый пароль' : 'Войти' }} <span>→</span></button>
+      <button class="auth-submit" v-if="isRegistered && !requiresPasswordReset" :disabled="isLoading" @click="submitAuth">{{ isLoading ? 'Создание...' : 'Зарегистрироваться' }} <span>→</span></button>
+      <button v-if="!requiresPasswordReset" class="guest-button" @click="continueAsGuestAndOpen">Продолжить как гость</button>
+      <div class="auth-switch" v-if="!requiresPasswordReset"><a @click="isRegistered = true" v-if="!isRegistered">Впервые здесь? Создать аккаунт</a><a @click="isRegistered = false" v-if="isRegistered">Уже есть аккаунт? Войти</a></div>
     </div>
   </div>
 </template>
