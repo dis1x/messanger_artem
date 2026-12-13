@@ -306,132 +306,221 @@ WebSocket-тесты проверяют подключение с токеном
 
 
 
-Для стека Node.js + SQLite + WebSocket и Vue 3 + Vite удобнее всего использовать библиотеку web-push на бэкенде и стандартный Service Worker на фронтенде.
-
-Шаг 1. Бэкенд (back/): VAPID-ключи и хранение подписок
-
-1. Установите пакет в папку back/:bash
-npm install web-push
-Используйте код с осторожностью.
-2. Сгенерируйте VAPID-ключи (один раз через терминал или код) и сохраните их в .env:bash
-npx web-push generate-vapid-keys
-Используйте код с осторожностью.
-3. Добавьте таблицу в SQLite для хранения подписок (у одного пользователя может быть несколько устройств/браузеров):sql
-CREATE TABLE IF NOT EXISTS push_subscriptions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  endpoint TEXT UNIQUE NOT NULL,
-  p256dh TEXT NOT NULL,
-  auth TEXT NOT NULL
-);
-Используйте код с осторожностью.
-4. Настройте отправку в Node.js при получении нового сообщения:javascript
-import webpush from 'web-push';
-
-webpush.setVapidDetails(
-  'mailto:admin@your-domain.ru',
-  process.env.VAPID_PUBLIC_KEY,
-  process.env.VAPID_PRIVATE_KEY
-);
-
-async function sendPushNotification(userId, payload) {
-  // Достаём все подписки получателя из SQLite
-  const subs = db.prepare('SELECT * FROM push_subscriptions WHERE user_id = ?').all(userId);
-
-  for (const sub of subs) {
-    const pushConfig = {
-      endpoint: sub.endpoint,
-      keys: { p256dh: sub.p256dh, auth: sub.auth }
-    };
-
-    try {
-      await webpush.sendNotification(pushConfig, JSON.stringify(payload));
-    } catch (err) {
-      // Если подписка протухла (410 Gone или 404), удаляем её из БД
-      if (err.statusCode === 410 || err.statusCode === 404) {
-        db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(sub.id);
-      }
-    }
-  }
-}
-Используйте код с осторожностью.
-
-Шаг 2. Фронтенд (messanger/): Service Worker и подписка
-
-1. Создайте файл messanger/public/sw.js. В Vite файлы из public/ доступны в корне сайта (/sw.js), что обязательно для работы Service Worker:javascript
-self.addEventListener('push', (event) => {
-  const data = event.data ? event.data.json() : {};
-
-  event.waitUntil(
-    self.registration.showNotification(data.title || 'Новое сообщение', {
-      body: data.body || '',
-      icon: '/icon-192.png',
-      tag: `chat-${data.chatId}`, // Группировка уведомлений по чату
-      data: { url: `/chat/${data.chatId}` }
-    })
-  );
-});
-
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  const targetUrl = event.notification.data.url;
-
-  event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-      // Если вкладка уже открыта — фокусируемся на ней
-      for (const client of windowClients) {
-        if (client.url.includes(targetUrl) && 'focus' in client) {
-          return client.focus();
-        }
-      }
-      // Иначе открываем новую вкладку
-      if (clients.openWindow) return clients.openWindow(targetUrl);
-    })
-  );
-});
-Используйте код с осторожностью.
-2. Регистрация и подписка во Vue 3 (вызывать по клику на кнопку «Включить уведомления»):javascript
-// utils/push.js
-function urlBase64ToUint8Array(base64String) {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  return Uint8Array.from([...rawData].map((char) => char.charCodeAt(0)));
-}
-
-export async function subscribeToPush(vapidPublicKey) {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
-
-  const permission = await Notification.requestPermission();
-  if (permission !== 'granted') return;
-
-  const registration = await navigator.serviceWorker.register('/sw.js');
-  await navigator.serviceWorker.ready;
-
-  const subscription = await registration.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: urlBase64ToUint8Array(vapidPublicKey)
-  });
-
-  // Отправляем объект subscription на ваш Node.js API для записи в SQLite
-  await fetch('/api/push/subscribe', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(subscription)
-  });
-}
-Используйте код с осторожностью.
-
-Шаг 3. Связка WebSocket + Push (без дублирования)
-
-Чтобы уведомления не дублировались и работали максимально быстро, разделите логику на бэкенде при отправке нового сообщения пользователю:
-• Пользователь онлайн по WebSocket: отправляйте сообщение только в сокет. На фронтенде во Vue проверяйте document.hidden: если вкладка свёрнута, показывайте локальное уведомление через new Notification(...) (или через registration.showNotification(...)).
-• Пользователь офлайн (нет активного WebSocket-соединения): вызывайте sendPushNotification(receiverId, { title, body, chatId }).
-Важно для разработки: Service Worker и Push API работают на http://localhost, но при деплое на сервер им обязательно нужен HTTPS.
-Нужна ли помощь с:
-• Написанием API-эндпоинта (/api/push/subscribe) на вашем фреймворке (Express, Fastify или чистый http)?
-• Настройкой Vite PWA плагина (vite-plugin-pwa), если планируете делать из мессенджера полноценное устанавливаемое приложение?
 
 
 
-ctrl+shift-f для форматирования
+## Автотесты ART
+
+В папке `test/` лежит набор автоматических проверок ART. Всего 46 тестов:
+40 новых сценарных тестов и 6 ранее существовавших unit-тестов схемы SQLite.
+Ограничение «не более 100 тестов» соблюдено.
+
+| Файл | Тестов | Что проверяет |
+| --- | ---: | --- |
+| `test_auth_api.py` | 10 | регистрация, учебная почта, пароль, дубликаты, роли, вход, выход, сброс пароля |
+| `test_admin_api.py` | 8 | права администратора, назначение ролей, смена пароля, логи, резервная копия |
+| `test_chats_api.py` | 8 | создание чатов, владелец и админ чата, каналы, изменение и удаление чата, непрочитанные |
+| `test_messages_api.py` | 10 | WebSocket-доставка, доступ к истории, закрепление, удаление, редактирование, канал, файлы |
+| `test_selenium.py` | 4 | вход и регистрация через браузер, разблокировка админ-панели после 20 кликов, защита маршрута |
+| `test_database_schema.py` | 6 | таблицы, уникальность почты, роли, типы чатов, внешние ключи, каскадное удаление |
+| **Итого** | **46** | |
+
+### Установка зависимостей
+
+```powershell
+python -m pip install -r test/requirements.txt
+```
+
+Для backend и frontend должны быть установлены npm-зависимости:
+
+```powershell
+cd back
+npm install
+cd ..\messanger
+npm install
+```
+
+### Запуск
+
+Все тесты из корня проекта:
+
+```powershell
+python -m pytest test -q
+```
+
+Только API- и unit-тесты, без браузера:
+
+```powershell
+python -m pytest test -q -m "not selenium"
+```
+
+Только Selenium:
+
+```powershell
+python -m pytest test -q -m selenium
+```
+
+Полезные переменные окружения:
+
+```powershell
+$env:ART_BROWSER = "edge"     # chrome или edge
+$env:ART_HEADLESS = "0"       # показать окно браузера
+```
+
+### Изоляция тестовых данных
+
+Тесты не трогают рабочие файлы `back/data/art.sqlite` и `back/uploads`.
+
+- `conftest.py` запускает отдельный backend на свободном порту;
+- для него задаются `ART_DATA_DIR`, `ART_UPLOAD_DIR` и `JWT_SECRET`;
+- SQLite создаётся во временной папке pytest и удаляется после прогона;
+- `web_app` запускает Vite на свободном порту с `ART_API_TARGET`, поэтому frontend
+  проксирует запросы в тестовый backend, а не в рабочий порт 3000;
+- если нет Node.js, npm-зависимостей, браузера или драйвера, соответствующие
+  тесты пропускаются (`skip`), а не падают.
+
+### Что именно проверяют тесты
+
+**Регистрация и сессии (`test_auth_api.py`)**
+
+1. `/api/health` отвечает, что база и WebSocket готовы.
+2. Регистрация создаёт студента, возвращает JWT, а `/api/me` подтверждает аккаунт.
+3. Почта вне домена `@mer.ci.nsu.ru` отклоняется.
+4. Пароль короче 8 символов отклоняется.
+5. Повторная регистрация той же почты возвращает `409`.
+6. Пользователь не может сам зарегистрироваться с ролью `admin`.
+7. Фиксированная почта главного администратора получает роль `admin`.
+8. Неверный пароль при входе возвращает `401`.
+9. Вход выдаёт токен, выход удаляет сессию, старый токен перестаёт работать.
+10. Сброс пароля администратором требует новый пароль, проверяет его длину
+    и совпадение, после чего старый пароль не работает.
+
+**Администратор (`test_admin_api.py`)**
+
+1. Обычный пользователь не может менять роли.
+2. Главный администратор может назначить администратора.
+3. Назначенный администратор не может назначать других администраторов.
+4. Администратор меняет имя пользователя и видит списки пользователей и чатов.
+5. Смена пароля администратором завершает старые сессии пользователя.
+6. Сброс пароля помечает аккаунт и удаляет сессии.
+7. Логи доступны только администратору.
+8. Резервная копия скачивается как файл SQLite.
+
+**Чаты (`test_chats_api.py`)**
+
+1. Проверяются тип чата и обязательные участники.
+2. Создатель получает роль `owner`, назначенный участник — `admin`, остальные — `member`.
+3. Студент не может создать канал.
+4. Преподаватель может создать канал.
+5. Владелец меняет название и описание, участник видит новое описание.
+6. Обычный участник не может изменить чат.
+7. Удалить чат могут только владелец или администратор системы.
+8. Список чатов показывает непрочитанное сообщение и текст последнего сообщения.
+
+**Сообщения (`test_messages_api.py`)**
+
+1. Сообщение по WebSocket доставляется участнику с правильным автором и ID.
+2. Пользователь вне чата не может читать историю.
+3. Непрочитанное сообщение увеличивает счётчик, а `/read` сбрасывает его.
+4. В группе владелец закрепляет сообщение, участник — нет.
+5. В личном чате участник может закрепить сообщение.
+6. Своё сообщение удаляется мягко, чужое нельзя удалить без прав,
+   администратор чата может удалить чужое.
+7. Редактировать может только автор; пустой текст отклоняется.
+8. Участник канала не может писать и получает WebSocket-ошибку.
+9. Владелец канала отправляет сообщение, участник его получает.
+10. Файл загружается, передаётся в сообщении, сохраняется в истории и скачивается.
+
+**Selenium (`test_selenium.py`)**
+
+1. Страница входа показывает бренд ART и ошибку при неверном пароле.
+2. Регистрация через форму открывает `/chats` и сохраняет токен.
+3. Кнопка «Админ-панель» скрыта до 20 кликов по «Версия 1.1.5»,
+   появляется после 20 кликов и открывает панель для администратора.
+4. Обычного пользователя защищённый маршрут `/admin-panel` перенаправляет в `/chats`.
+
+### Ошибки, найденные при первом запуске, и исправления
+
+Во время первого прогона тесты действительно выявили несколько проблем.
+Ниже — что произошло и как это исправлено.
+
+1. **Не были установлены Python-зависимости.**
+   `ModuleNotFoundError: pytest`, `selenium`, `websocket`.
+   Исправление: `python -m pip install -r test/requirements.txt`.
+
+2. **Хелпер API требовал токен для публичных методов.**
+   `Api` по умолчанию ставил `auth=True`, поэтому регистрация в фикстурах
+   падала с `AssertionError: Для защищённого запроса нужен токен`.
+   Исправление: для `/api/auth/register` и `/api/auth/login` явно передаётся
+   `auth=False`.
+
+3. **Старые тесты схемы жёстко использовали `id = 1`.**
+   После нескольких вставок `AUTOINCREMENT` выдавал другой ID, и SQLite
+   возвращал `FOREIGN KEY constraint failed`.
+   Исправление: ID берётся из `cursor.lastrowid`, а `setUp` очищает все таблицы
+   в правильном порядке.
+
+4. **Неверный маршрут списка пользователей.**
+   В тесте использовался `/api/admin/users`, которого нет в backend.
+   Реальный маршрут — `/api/users`.
+   Исправление: тест обращается к `/api/users`.
+
+5. **Настоящий баг backend: повторный вход в ту же секунду давал `500`.**
+   `jwt.sign` без `jti` выдавал одинаковый токен при одинаковых данных и времени,
+   а `sessions.token_hash` имеет ограничение `UNIQUE`. Второй вход пытался
+   вставить тот же хеш и падал.
+   Исправление в `back/index.js`: в токен добавлен уникальный `jwtid`:
+
+   ```js
+   jwt.sign(
+     { sub: user.id, role: user.role, email: user.email },
+     jwtSecret,
+     { expiresIn: '7d', jwtid: crypto.randomUUID() },
+   )
+   ```
+
+   После исправления полный прогон: `46 passed`.
+
+6. **Selenium и браузер.**
+   Chrome в системе может отсутствовать (в проверке был только Edge).
+   Фикстура сначала пробует Chrome, затем Edge, а при отсутствии обоих
+   пропускает браузерные тесты. Принудительный выбор: `ART_BROWSER=edge`.
+
+### Код тестов
+
+Ниже приведён полный код тестового набора. Он вставлен в документ, чтобы
+описание проверок и реализация находились в одном месте.
+
+#### `requirements.txt`
+
+```text
+# Python-зависимости автотестов ART.
+# Установка: python -m pip install -r test/requirements.txt
+pytest>=8.0
+requests>=2.31
+selenium>=4.20
+websocket-client>=1.7
+```
+
+#### `art_helpers.py`
+
+```python
+"""Вспомогательные классы для API-, WebSocket- и Selenium-тестов ART.
+
+Модуль не содержит самих тестов: только небольшой клиент REST API,
+WebSocket-клиент и фабрику аккаунтов. Благодаря этому тесты читаются как
+сценарии, а не как набор повторяющихся запросов.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from urllib.parse import quote
+
+import requests
+import websocket
+from websocket import WebSocketTimeoutException
+
+DEFAULT_TIMEOUT = 15
+

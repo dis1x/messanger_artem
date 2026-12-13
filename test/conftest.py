@@ -151,6 +151,7 @@ def new_account(backend):
         name = name or f"Тестовый пользователь {suffix}"
         response = Api(backend["base_url"]).post(
             "/api/auth/register",
+            auth=False,
             json={"email": email, "password": password, "name": name, "role": role},
         )
         assert response.status_code == 201, response.text
@@ -175,10 +176,11 @@ def main_admin(backend) -> Account:
         "password": ADMIN_PASSWORD,
         "name": "Главный администратор",
     }
-    response = client.post("/api/auth/register", json=payload)
+    response = client.post("/api/auth/register", auth=False, json=payload)
     if response.status_code == 409:
         response = client.post(
             "/api/auth/login",
+            auth=False,
             json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
         )
     assert response.status_code in (200, 201), response.text

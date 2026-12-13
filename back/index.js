@@ -94,7 +94,7 @@ function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex') 
 }
 function issueToken(user) { 
-  return jwt.sign({ sub: user.id, role: user.role, email: user.email }, jwtSecret, { expiresIn: '7d' }) 
+  return jwt.sign({ sub: user.id, role: user.role, email: user.email }, jwtSecret, { expiresIn: '7d', jwtid: crypto.randomUUID() }) 
 }
 function createSession(user, token) {
   const expiresAt = new Date(Date.now() + sessionDurationMs).toISOString()

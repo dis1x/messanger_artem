@@ -388,8 +388,8 @@ async function selectChat(chatId: number) {
   const payload = await response.json() as { messages: Message[]; pinnedMessages?: Message[] }
   const ownUserId = currentUserIdFromToken(token)
   messages.value = payload.messages.map((message) => ({
-     ...message, own: message.author_id === ownUserId
-    }))
+    ...message, own: message.author_id === ownUserId
+  }))
   pinnedMessages.value = (payload.pinnedMessages || []).map((message) => ({
     ...message, own: message.author_id === ownUserId
   }))
@@ -495,7 +495,8 @@ async function createChat() {
 
       <template v-if="!isMenuOpen">
         <section class="current-user">
-          <img v-if="userAvatarPath" class="avatar user-avatar profile-avatar-image" :src="userAvatarPath" alt="Аватар"><span v-else class="avatar user-avatar">{{ userName.slice(0, 1) }}</span>
+          <img v-if="userAvatarPath" class="avatar user-avatar profile-avatar-image" :src="userAvatarPath"
+            alt="Аватар"><span v-else class="avatar user-avatar">{{ userName.slice(0, 1) }}</span>
           <span>
             <strong>{{ userName }}</strong>
             <small>
@@ -516,11 +517,13 @@ async function createChat() {
           <span>МОИ ЧАТЫ</span>
           <span>{{ visibleChats.length }}</span>
         </div>
-      <nav class="chat-list" tabindex="0">
-           <button v-for="chat in visibleChats" :key="chat.id" class="chat-row"
-             :class="{ active: selectedChatId === chat.id }" @click="selectChat(chat.id)"><span
-               class="avatar chat-avatar">{{ chat.initials }}</span><span class="chat-row-content"><strong>{{ chat.name
-                 }}</strong><small>{{ chat.preview }}</small></span><span class="chat-meta"><time>{{ chat.time }}</time><b v-if="chat.unread_count" class="unread-badge">{{ chat.unread_count > 99 ? '99+' : chat.unread_count }}</b></span></button>
+        <nav class="chat-list" tabindex="0">
+          <button v-for="chat in visibleChats" :key="chat.id" class="chat-row"
+            :class="{ active: selectedChatId === chat.id }" @click="selectChat(chat.id)"><span
+              class="avatar chat-avatar">{{ chat.initials }}</span><span class="chat-row-content"><strong>{{ chat.name
+              }}</strong><small>{{ chat.preview }}</small></span><span class="chat-meta"><time>{{ chat.time
+                }}</time><b v-if="chat.unread_count" class="unread-badge">{{ chat.unread_count > 99 ? '99+' :
+                  chat.unread_count }}</b></span></button>
           <div v-if="!visibleChats.length" class="empty-list">
             <span>⌁</span>
             <strong>Чатов пока нет</strong>
@@ -535,7 +538,8 @@ async function createChat() {
           <small>Личные данные аккаунта</small>
         </div>
         <div class="profile-photo">
-          <img v-if="userAvatarPath" class="avatar user-avatar profile-avatar-image" :src="userAvatarPath" alt="Аватар"><span v-else class="avatar user-avatar">{{ userName.slice(0, 1) }}</span>
+          <img v-if="userAvatarPath" class="avatar user-avatar profile-avatar-image" :src="userAvatarPath"
+            alt="Аватар"><span v-else class="avatar user-avatar">{{ userName.slice(0, 1) }}</span>
           <button @click="openAvatarPicker">Изменить изображение</button>
           <input ref="avatarInput" type="file" accept="image/*" @change="uploadAvatar">
         </div>
@@ -558,9 +562,11 @@ async function createChat() {
     <section class="conversation">
       <header class="conversation-header" v-if="selectedChat">
         <span class="avatar header-avatar">{{ selectedChat.initials }}</span>
-         <span v-if="!isMessageSearchOpen"><strong>{{ selectedChat.name }}</strong>
-           <small class="chat-description">{{ selectedChat.description || (selectedChat.kind === 'channel' ? (isChatAdmin ? 'Канал · публикация администраторов' : 'Канал · писать могут владелец и администраторы') : '') }}</small>
-           <small v-if="selectedChat.schedule" class="chat-schedule">Расписание: {{ selectedChat.schedule }}</small>
+        <span v-if="!isMessageSearchOpen"><strong>{{ selectedChat.name }}</strong>
+          <small class="chat-description">{{ selectedChat.description || (selectedChat.kind === 'channel' ? (isChatAdmin
+            ?
+            'Канал · публикация администраторов' : 'Канал · писать могут владелец и администраторы') : '') }}</small>
+          <small v-if="selectedChat.schedule" class="chat-schedule">Расписание: {{ selectedChat.schedule }}</small>
         </span>
         <div v-else class="header-search">
           <input v-model="messageSearch" autofocus placeholder="Поиск в сообщениях...">
@@ -575,22 +581,23 @@ async function createChat() {
           <div v-if="chatMenuOpen" class="chat-menu">
             <strong>Настройки чата</strong><label>Название<input v-model="chatName"
                 :placeholder="selectedChat.name"></label>
-            <label v-if="isChatAdmin || isAdmin">Описание<textarea
-                v-model="chatDescription" maxlength="160"
+            <label v-if="isChatAdmin || isAdmin">Описание<textarea v-model="chatDescription" maxlength="160"
                 placeholder="Описание, которое участники увидят под названием"></textarea></label>
             <label class="chat-avatar-picker">Изображение<input ref="chatAvatarInput" type="file"
                 accept="image/*"></label>
             <p v-if="chatEditError">{{ chatEditError }}</p>
             <button v-if="selectedChat.created_by === currentUserId" class="chat-avatar-reset"
               @click="resetChatAvatar">Удалить изображение</button>
-            <button v-if="selectedChat.created_by === currentUserId || isAdmin" class="chat-delete-button" @click="deleteChat">Удалить чат</button>
-            <button @click="chatName = selectedChat?.name || ''; chatDescription = selectedChat?.description || ''; chatEditError = ''">Сбросить</button>
+            <button v-if="selectedChat.created_by === currentUserId || isAdmin" class="chat-delete-button"
+              @click="deleteChat">Удалить чат</button>
+            <button
+              @click="chatName = selectedChat?.name || ''; chatDescription = selectedChat?.description || ''; chatEditError = ''">Сбросить</button>
             <button class="chat-menu-save" @click="saveChatSettings">Сохранить</button>
           </div>
         </div>
       </header>
       <div v-if="selectedChat && pinnedMessages.length" class="pinned-strip"><span>📌 Закреплено</span><button
-          v-for="pinned in pinnedMessages" :key="pinned.id" @click="scrollToMessage(pinned.id)">{{ pinned.text || '📎 Файл'
+          v-for="pinned in pinnedMessages" :key="pinned.id" @click="scrollToMessage(pinned.id)">{{ pinned.text || '📎Файл'
           }}</button>
       </div>
       <div v-if="selectedChat" ref="messagesContainer" class="messages" @click.self="selectedMessageId = null">
@@ -599,19 +606,26 @@ async function createChat() {
           <p>{{ messageSearch ? 'Измените запрос поиска.' : 'Напишите первое сообщение.' }}</p>
         </div>
         <template v-for="(message, index) in visibleMessages" :key="message.id || message.created_at">
-          <div v-if="index === 0 || messageDay(message.created_at) !== messageDay(visibleMessages[index - 1]?.created_at || message.created_at)" class="message-day">{{ messageDay(message.created_at) }}</div>
-          <div :id="`message-${message.id}`" class="message-wrap" :class="{ 'is-selected': selectedMessageId === message.id }" @click="selectedMessageId = message.id || null">
+          <div
+            v-if="index === 0 || messageDay(message.created_at) !== messageDay(visibleMessages[index - 1]?.created_at || message.created_at)"
+            class="message-day">{{ messageDay(message.created_at) }}</div>
+          <div :id="`message-${message.id}`" class="message-wrap"
+            :class="{ 'is-selected': selectedMessageId === message.id }"
+            @click="selectedMessageId = message.id || null">
             <div class="message" :class="{ own: message.own }">
               <span v-if="!message.own" class="message-author">{{ message.author_name || 'Пользователь' }}</span>
               <p v-if="message.text || message.deleted">{{ message.text || 'Сообщение удалено' }}</p>
               <div v-if="message.attachments?.length" class="message-attachments">
                 <template v-for="file in message.attachments" :key="file.path">
-                  <a v-if="file.type?.startsWith('image/')" :href="file.path" target="_blank" rel="noopener" class="image-attachment">
+                  <a v-if="file.type?.startsWith('image/')" :href="file.path" target="_blank" rel="noopener"
+                    class="image-attachment">
                     <img :src="file.path" :alt="file.name">
                   </a>
-                  <a v-else :href="file.path" target="_blank" rel="noopener" :download="file.name" class="file-attachment">
+                  <a v-else :href="file.path" target="_blank" rel="noopener" :download="file.name"
+                    class="file-attachment">
                     <span class="file-icon">📎</span>
-                    <span class="file-info"><strong>{{ file.name }}</strong><small>{{ formatFileSize(file.size) }}</small></span>
+                    <span class="file-info"><strong>{{ file.name }}</strong><small>{{ formatFileSize(file.size)
+                        }}</small></span>
                   </a>
                 </template>
               </div>
@@ -622,8 +636,10 @@ async function createChat() {
             </div>
             <div v-if="selectedMessageId === message.id" class="message-actions">
               <button v-if="message.own" class="pin-button" @click.stop="startEditing(message)">Изменить</button>
-              <button v-if="message.own || canManageSelectedChat" class="pin-button" @click.stop="deleteMessage(message)">Удалить</button>
-              <button v-if="selectedChat.kind === 'chat' || canManageSelectedChat" class="pin-button" @click.stop="togglePin(message)">{{ message.pinned ? 'Открепить' : 'Закрепить' }}</button>
+              <button v-if="message.own || canManageSelectedChat" class="pin-button"
+                @click.stop="deleteMessage(message)">Удалить</button>
+              <button v-if="selectedChat.kind === 'chat' || canManageSelectedChat" class="pin-button"
+                @click.stop="togglePin(message)">{{ message.pinned ? 'Открепить' : 'Закрепить' }}</button>
             </div>
           </div>
         </template>
@@ -638,28 +654,32 @@ async function createChat() {
         <span v-if="editingMessageId" class="editing-label">Редактирование <button type="button"
             @click="cancelEditing">×</button></span>
         <button type="button" class="attach-button" aria-label="Прикрепить файл"
-          :disabled="!canWriteSelectedChat || attachmentUploading" @click="openAttachmentPicker">{{ attachmentUploading ? '…' : '📎' }}</button>
+          :disabled="!canWriteSelectedChat || attachmentUploading" @click="openAttachmentPicker">{{ attachmentUploading
+            ?
+          '…' : '📎' }}</button>
         <input ref="attachmentInput" class="attachment-input" type="file"
           accept="image/*,.pdf,.doc,.docx,.txt,.zip,.rar" @change="uploadAttachment">
         <div v-if="pendingAttachment || attachmentError" class="pending-attachment">
           <template v-if="pendingAttachment">
-            <img v-if="pendingAttachment.type.startsWith('image/')" :src="pendingAttachment.path" :alt="pendingAttachment.name">
+            <img v-if="pendingAttachment.type.startsWith('image/')" :src="pendingAttachment.path"
+              :alt="pendingAttachment.name">
             <span class="pending-name">📎 {{ pendingAttachment.name }}
               <small>{{ formatFileSize(pendingAttachment.size) }}</small></span>
             <button type="button" aria-label="Убрать файл" @click="removePendingAttachment">×</button>
           </template>
           <span v-else class="attachment-error">{{ attachmentError }}</span>
         </div>
-        <input v-model="messageText"
-          :disabled="!canWriteSelectedChat"
+        <input v-model="messageText" :disabled="!canWriteSelectedChat"
           :placeholder="!canWriteSelectedChat ? 'Писать могут владелец и администраторы канала' : editingMessageId ? 'Изменить сообщение...' : 'Написать сообщение...'">
-        <div class="emoji-wrap"><button type="button" aria-label="Стикеры"
-          :disabled="!canWriteSelectedChat" @click="showEmojiPicker = !showEmojiPicker">☺</button>
-          <div v-if="showEmojiPicker" class="emoji-picker"><button type="button" @click="addEmoji('😀')">😀</button><button type="button" @click="addEmoji('😂')">😂</button><button type="button" @click="addEmoji('👍')">👍</button><button type="button" @click="addEmoji('❤️')">❤️</button><button type="button" @click="addEmoji('🎓')">🎓</button></div>
+        <div class="emoji-wrap"><button type="button" aria-label="Стикеры" :disabled="!canWriteSelectedChat"
+            @click="showEmojiPicker = !showEmojiPicker">☺</button>
+          <div v-if="showEmojiPicker" class="emoji-picker"><button type="button"
+              @click="addEmoji('😀')">😀</button><button type="button" @click="addEmoji('😂')">😂</button><button
+              type="button" @click="addEmoji('👍')">👍</button><button type="button"
+              @click="addEmoji('❤️')">❤️</button><button type="button" @click="addEmoji('🎓')">🎓</button></div>
         </div>
-        <button class="send-button" type="submit"
-          :disabled="!canWriteSelectedChat">{{
-            editingMessageId ? '✓' : '↑' }}</button>
+        <button class="send-button" type="submit" :disabled="!canWriteSelectedChat">{{
+          editingMessageId ? '✓' : '↑' }}</button>
       </form>
     </section>
 
@@ -887,7 +907,16 @@ async function createChat() {
   padding: 0 12px
 }
 
-.message-day{align-self:center;margin:10px 0 16px;padding:5px 10px;border:1px solid var(--border);border-radius:999px;background:#111b34;color:#8290b5;font-size:10px}
+.message-day {
+  align-self: center;
+  margin: 10px 0 16px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #111b34;
+  color: #8290b5;
+  font-size: 10px
+}
 
 .chat-row {
   width: 100%;
@@ -944,7 +973,26 @@ async function createChat() {
   font-size: 9px
 }
 
-.chat-meta{display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:none}.unread-badge{display:grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#536be5;color:#fff;font-size:9px;font-weight:700}
+.chat-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex: none
+}
+
+.unread-badge {
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #536be5;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700
+}
 
 .empty-list {
   display: grid;
@@ -1531,15 +1579,83 @@ async function createChat() {
   font-size: 11px
 }
 
-.profile-notice{margin:8px 0 0;color:#63d5a5;font-size:10px}
-.chat-delete-button{display:block!important;width:100%;margin-top:8px;color:#ff9aa8!important}
-.emoji-wrap{position:relative;display:flex}
-.emoji-picker{position:absolute;right:0;bottom:44px;z-index:8;display:flex;gap:4px;padding:8px;border:1px solid var(--border);border-radius:9px;background:#111b34;box-shadow:0 8px 25px #0008}
-.emoji-picker button{width:30px!important;height:30px!important;border:0!important;background:none!important;font-size:16px!important;cursor:pointer}
-.chat-list{flex:1 1 auto;height:0;min-height:0;overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
-.chat-avatar-picker{display:flex!important;flex-direction:column;gap:7px;margin:10px 0;padding:10px;border:1px dashed #45557e;border-radius:8px;color:#a7b5d6!important;cursor:pointer}
-.chat-avatar-picker input{display:block!important;width:100%;height:auto!important;margin:0!important;padding:0!important;border:0!important;color:#8290b5}
-.chat-menu>button{display:block!important;margin:8px 0 0}
+.profile-notice {
+  margin: 8px 0 0;
+  color: #63d5a5;
+  font-size: 10px
+}
+
+.chat-delete-button {
+  display: block !important;
+  width: 100%;
+  margin-top: 8px;
+  color: #ff9aa8 !important
+}
+
+.emoji-wrap {
+  position: relative;
+  display: flex
+}
+
+.emoji-picker {
+  position: absolute;
+  right: 0;
+  bottom: 44px;
+  z-index: 8;
+  display: flex;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #111b34;
+  box-shadow: 0 8px 25px #0008
+}
+
+.emoji-picker button {
+  width: 30px !important;
+  height: 30px !important;
+  border: 0 !important;
+  background: none !important;
+  font-size: 16px !important;
+  cursor: pointer
+}
+
+.chat-list {
+  flex: 1 1 auto;
+  height: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain
+}
+
+.chat-avatar-picker {
+  display: flex !important;
+  flex-direction: column;
+  gap: 7px;
+  margin: 10px 0;
+  padding: 10px;
+  border: 1px dashed #45557e;
+  border-radius: 8px;
+  color: #a7b5d6 !important;
+  cursor: pointer
+}
+
+.chat-avatar-picker input {
+  display: block !important;
+  width: 100%;
+  height: auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  color: #8290b5
+}
+
+.chat-menu>button {
+  display: block !important;
+  margin: 8px 0 0
+}
 
 .profile-menu-links button {
   background: none !important
@@ -1790,7 +1906,11 @@ async function createChat() {
 .chat-avatar-reset {
   color: #ff9aa7 !important
 }
-.chat-schedule{color:#aab8e0!important;font-size:10px!important}
+
+.chat-schedule {
+  color: #aab8e0 !important;
+  font-size: 10px !important
+}
 
 .header-search {
   display: flex;

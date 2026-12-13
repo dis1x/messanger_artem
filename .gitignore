@@ -1,3 +1,9 @@
 back/node_modules
 messanger/node_modules
 back/data/backups
+
+# Windows/Office temp lock files (~$file.pptx)
+~$*
+# Python
+__pycache__/
+*.pyc

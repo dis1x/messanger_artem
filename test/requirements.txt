@@ -1,0 +1,6 @@
+# Python-зависимости автотестов ART.
+# Установка: python -m pip install -r test/requirements.txt
+pytest>=8.0
+requests>=2.31
+selenium>=4.20
+websocket-client>=1.7

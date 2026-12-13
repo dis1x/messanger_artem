@@ -37,8 +37,25 @@ class DatabaseSchemaTests(unittest.TestCase):
         cls.connection.close()
 
     def setUp(self):
-        self.connection.execute("DELETE FROM users")
+        for table in (
+            "attachments",
+            "stickers",
+            "messages",
+            "chat_members",
+            "chats",
+            "sessions",
+            "audit_logs",
+            "users",
+        ):
+            self.connection.execute(f"DELETE FROM {table}")
         self.connection.commit()
+
+    def insert_user(self, email: str = "student@mer.ci.nsu.ru") -> int:
+        cursor = self.connection.execute(
+            "INSERT INTO users (email, password_hash) VALUES (?, ?)",
+            (email, "hash"),
+        )
+        return int(cursor.lastrowid)
 
     def test_expected_tables_exist(self):
         rows = self.connection.execute(
@@ -74,57 +91,54 @@ class DatabaseSchemaTests(unittest.TestCase):
             )
 
     def test_chat_type_accepts_only_known_values(self):
-        self.connection.execute(
-            "INSERT INTO users (email, password_hash) VALUES (?, ?)",
-            ("student@mer.ci.nsu.ru", "hash"),
-        )
+        user_id = self.insert_user()
         with self.assertRaises(sqlite3.IntegrityError):
             self.connection.execute(
                 "INSERT INTO chats (type, created_by) VALUES (?, ?)",
-                ("unknown", 1),
+                ("unknown", user_id),
             )
 
     def test_deleting_chat_cascades_to_members_and_messages(self):
-        self.connection.execute(
-            "INSERT INTO users (email, password_hash) VALUES (?, ?)",
-            ("student@mer.ci.nsu.ru", "hash"),
-        )
-        self.connection.execute(
-            "INSERT INTO chats (type, created_by) VALUES (?, ?)",
-            ("private", 1),
+        user_id = self.insert_user()
+        chat_id = int(
+            self.connection.execute(
+                "INSERT INTO chats (type, created_by) VALUES (?, ?)",
+                ("private", user_id),
+            ).lastrowid
         )
         self.connection.execute(
             "INSERT INTO chat_members (chat_id, user_id) VALUES (?, ?)",
-            (1, 1),
+            (chat_id, user_id),
         )
         self.connection.execute(
             "INSERT INTO messages (chat_id, author_id, text) VALUES (?, ?, ?)",
-            (1, 1, "Привет"),
+            (chat_id, user_id, "Привет"),
         )
-        self.connection.execute("DELETE FROM chats WHERE id = 1")
+        self.connection.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
 
         members = self.connection.execute(
-            "SELECT COUNT(*) FROM chat_members WHERE chat_id = 1"
+            "SELECT COUNT(*) FROM chat_members WHERE chat_id = ?",
+            (chat_id,),
         ).fetchone()[0]
         messages = self.connection.execute(
-            "SELECT COUNT(*) FROM messages WHERE chat_id = 1"
+            "SELECT COUNT(*) FROM messages WHERE chat_id = ?",
+            (chat_id,),
         ).fetchone()[0]
         self.assertEqual(members, 0)
         self.assertEqual(messages, 0)
 
     def test_foreign_key_rejects_message_for_missing_user(self):
-        self.connection.execute(
-            "INSERT INTO users (email, password_hash) VALUES (?, ?)",
-            ("student@mer.ci.nsu.ru", "hash"),
-        )
-        self.connection.execute(
-            "INSERT INTO chats (type, created_by) VALUES (?, ?)",
-            ("private", 1),
+        user_id = self.insert_user()
+        chat_id = int(
+            self.connection.execute(
+                "INSERT INTO chats (type, created_by) VALUES (?, ?)",
+                ("private", user_id),
+            ).lastrowid
         )
         with self.assertRaises(sqlite3.IntegrityError):
             self.connection.execute(
                 "INSERT INTO messages (chat_id, author_id, text) VALUES (?, ?, ?)",
-                (1, 999, "Сообщение"),
+                (chat_id, 999, "Сообщение"),
             )
 
 
