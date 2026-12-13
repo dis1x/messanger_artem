@@ -3,7 +3,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
 
-const dataDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'data')
+const dataDirectory = process.env.ART_DATA_DIR
+  ? path.resolve(process.env.ART_DATA_DIR)
+  : path.join(path.dirname(fileURLToPath(import.meta.url)), 'data')
 fs.mkdirSync(dataDirectory, { recursive: true })
 const databaseFile = path.join(dataDirectory, 'art.sqlite')
 
@@ -23,6 +25,8 @@ database.exec(`
     avatar_path TEXT,
     status TEXT NOT NULL DEFAULT 'offline',
     study_group TEXT,
+    description TEXT,
+    schedule TEXT,
     must_reset_password INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
@@ -47,6 +51,8 @@ database.exec(`
     chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     member_role TEXT NOT NULL DEFAULT 'member',
+    last_read_at TEXT,
+    last_read_message_id INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, user_id)
   );
   CREATE TABLE IF NOT EXISTS messages (
@@ -90,5 +96,28 @@ try { database.exec('ALTER TABLE chats ADD COLUMN avatar_path TEXT') } catch (er
 try { database.exec('ALTER TABLE users ADD COLUMN must_reset_password INTEGER NOT NULL DEFAULT 0') } catch (error) {
   if (!String(error.message).includes('duplicate column name')) throw error
 }
+try { database.exec('ALTER TABLE chat_members ADD COLUMN last_read_at TEXT') } catch (error) {
+  if (!String(error.message).includes('duplicate column name')) throw error
+}
+try { database.exec('ALTER TABLE chats ADD COLUMN description TEXT') } catch (error) {
+  if (!String(error.message).includes('duplicate column name')) throw error
+}
+try { database.exec('ALTER TABLE chats ADD COLUMN schedule TEXT') } catch (error) {
+  if (!String(error.message).includes('duplicate column name')) throw error
+}
+const chatMemberColumns = database.prepare('PRAGMA table_info(chat_members)').all().map((column) => column.name)
+if (!chatMemberColumns.includes('last_read_message_id')) {
+  database.exec('ALTER TABLE chat_members ADD COLUMN last_read_message_id INTEGER NOT NULL DEFAULT 0')
+  database.exec(`
+    UPDATE chat_members
+    SET last_read_message_id = COALESCE((SELECT MAX(id) FROM messages WHERE messages.chat_id = chat_members.chat_id), 0)
+  `)
+}
+database.exec(`
+  UPDATE chat_members
+  SET member_role = 'owner'
+  WHERE member_role != 'owner'
+    AND user_id = (SELECT created_by FROM chats WHERE chats.id = chat_members.chat_id)
+`)
 
 console.log(`ART SQLite database: ${databaseFile}`)

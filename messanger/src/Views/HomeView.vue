@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 type Chat = {
   id: number; name: string; preview: string; time: string; initials: string; kind: 'chat' | 'group' | 'channel';
-  created_by?: number; avatar_path?: string | null
+  created_by?: number; member_role?: string; avatar_path?: string | null; description?: string | null; schedule?: string | null; unread_count?: number; last_message?: string | null; last_message_at?: string | null
 }
 type User = { id: number; name: string; email: string; role: string }
-type Message = { id?: number; chat_id?: number; author_id: number; author_name?: string; text: string; created_at: string; pinned?: number; edited?: number; own?: boolean }
+type Attachment = { path: string; name: string; size: number; type: string }
+type Message = { id?: number; chat_id?: number; author_id: number; author_name?: string; text: string; created_at: string; pinned?: number; edited?: number; deleted?: number; own?: boolean; attachments?: Attachment[] }
 
 const isMenuOpen = ref(false)
 const clount_cl = ref(0)
@@ -20,18 +21,28 @@ const messageText = ref('')
 const editingMessageId = ref<number | null>(null)
 const messages = ref<Message[]>([])
 const pinnedMessages = ref<Message[]>([])
+const messagesContainer = ref<HTMLElement | null>(null)
 const messageError = ref('')
+const attachmentInput = ref<HTMLInputElement | null>(null)
+const pendingAttachment = ref<Attachment | null>(null)
+const attachmentError = ref('')
+const attachmentUploading = ref(false)
 const selectedMessageId = ref<number | null>(null)
 const avatarInput = ref<HTMLInputElement | null>(null)
 const chatMenuOpen = ref(false)
 const chatName = ref('')
+const chatDescription = ref('')
+const chatSchedule = ref('')
 const chatAvatarInput = ref<HTMLInputElement | null>(null)
 const chatEditError = ref('')
+const profileNotice = ref('')
+const showEmojiPicker = ref(false)
 let socket: WebSocket | null = null
 const userName = ref(sessionStorage.getItem('messenger-user-mode') === 'guest' ? 'Гость' : 'Пользователь')
 const userEmail = ref('')
 const userNickname = ref(userName.value)
 const currentUserId = ref(0)
+const userAvatarPath = ref('')
 const users = ref<User[]>([])
 const selectedUserIds = ref<number[]>([])
 const creationName = ref('')
@@ -39,15 +50,16 @@ const creationError = ref('')
 const usersLoading = ref(false)
 const userSearch = ref('')
 try {
-  const storedUser = JSON.parse(sessionStorage.getItem('art-user') || 'null') as { email?: string; name?: string } | null
+  const storedUser = JSON.parse(sessionStorage.getItem('art-user') || 'null') as { email?: string; name?: string; avatarPath?: string | null } | null
   userEmail.value = storedUser?.email || ''
   userNickname.value = storedUser?.name || userName.value
+  userAvatarPath.value = storedUser?.avatarPath || ''
   if (storedUser?.name) userName.value = storedUser.name
 } catch { userEmail.value = '' }
 const isAdmin = computed(() => {
   try {
     const user = JSON.parse(sessionStorage.getItem('art-user') || 'null') as { email?: string; role?: string } | null
-    return user?.email?.toLowerCase() === 'tarachyovaa@mer.ci.nsu.ru' && user.role === 'admin'
+    return user?.role === 'admin'
   } catch { return false }
 })
 
@@ -55,40 +67,128 @@ const visibleChats = computed(() => chats.value.filter((chat) => chat.name.toLow
 const visibleMessages = computed(() => messages.value.filter((message) => !messageSearch.value || message.text.toLowerCase().includes(messageSearch.value.toLowerCase())))
 const visibleUsers = computed(() => users.value.filter((user) => `${user.name} ${user.email}`.toLowerCase().includes(userSearch.value.toLowerCase())))
 const selectedChat = computed(() => chats.value.find((chat) => chat.id === selectedChatId.value) ?? null)
+const isChatAdmin = computed(() => {
+  const chat = selectedChat.value
+  if (!chat) return false
+  return chat.member_role === 'owner' || chat.member_role === 'admin' || chat.created_by === currentUserId.value
+})
+const canWriteSelectedChat = computed(() => {
+  const chat = selectedChat.value
+  if (!chat) return false
+  return chat.kind !== 'channel' || isChatAdmin.value
+})
+const canManageSelectedChat = computed(() => {
+  const chat = selectedChat.value
+  if (!chat) return false
+  return chat.kind === 'chat' || isChatAdmin.value
+})
+
+function scrollMessagesToBottom() {
+  void nextTick(() => requestAnimationFrame(() => {
+    const container = messagesContainer.value
+    if (container) container.scrollTop = container.scrollHeight
+  }))
+}
+
+function messageDay(value: string) {
+  const normalized = value.includes('T') ? value : value.replace(' ', 'T') + 'Z'
+  const date = new Date(normalized)
+  return Number.isNaN(date.getTime()) ? value.slice(0, 10) : date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })
+}
+
+function messageTime(value: string) {
+  const normalized = value.includes('T') ? value : value.replace(' ', 'T') + 'Z'
+  const date = new Date(normalized)
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+}
+
+function currentUserIdFromToken(token: string) {
+  try {
+    const part = token.split('.')[1]
+    if (!part) return currentUserId.value
+    return Number((JSON.parse(atob(part)) as { sub?: number }).sub || 0)
+  } catch { return currentUserId.value }
+}
 
 onMounted(async () => {
   document.addEventListener('pointerdown', handleOutsideClick)
+  window.addEventListener('focus', refreshOnFocus)
   const token = sessionStorage.getItem('art-token')
   if (!token) return
   const meResponse = await fetch('/api/me', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
   if (meResponse?.ok) {
-    const me = await meResponse.json() as { user?: { name?: string; email?: string; role?: string } }
+    const me = await meResponse.json() as { user?: { name?: string; email?: string; role?: string; avatarPath?: string | null } }
     if (me.user) {
       userName.value = me.user.name || userName.value
       userNickname.value = me.user.name || userNickname.value
       userEmail.value = me.user.email || userEmail.value
       currentUserId.value = Number((me.user as { id?: number }).id || 0)
+      userAvatarPath.value = me.user.avatarPath || ''
       sessionStorage.setItem('art-user', JSON.stringify(me.user))
     }
   }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   socket = new WebSocket(`${protocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`)
   socket.onmessage = (event) => {
-    const payload = JSON.parse(event.data) as { type?: string; messageId?: number; chatId?: number; authorId?: number; authorName?: string; text?: string; createdAt?: string }
+    const payload = JSON.parse(event.data) as { type?: string; messageId?: number; chatId?: number; authorId?: number; authorName?: string; text?: string; createdAt?: string; attachment?: Attachment | null; chat?: { id: number; name: string | null; type: string; created_by?: number; member_role?: string; avatar_path?: string | null; description?: string | null; schedule?: string | null } }
     if (payload.type === 'error') { messageError.value = (payload as { error?: string }).error || 'Сообщение не отправлено'; return }
-    if (payload.type !== 'message' || payload.chatId !== selectedChatId.value || !payload.text || !payload.authorId) return
-    messages.value.push({ id: payload.messageId, chat_id: payload.chatId, author_id: payload.authorId, author_name: payload.authorName, text: payload.text, created_at: payload.createdAt || new Date().toISOString(), own: payload.authorId === Number(JSON.parse(atob(token.split('.')[1])).sub) })
+    if (payload.type === 'chat-updated' || payload.type === 'chat-created') {
+      const incoming = payload.chat
+      if (!incoming) return
+      const existing = chats.value.find((item) => item.id === incoming.id)
+      if (existing) {
+        existing.name = incoming.name || existing.name
+        existing.description = incoming.description
+        existing.schedule = incoming.schedule
+        existing.avatar_path = incoming.avatar_path
+        existing.member_role = incoming.member_role || existing.member_role
+        existing.initials = existing.name.slice(0, 2).toUpperCase()
+      } else {
+        chats.value.unshift({ id: incoming.id, name: incoming.name || 'Личный чат', preview: '', time: '', initials: (incoming.name || 'Ч').slice(0, 2).toUpperCase(), kind: incoming.type === 'private' ? 'chat' : incoming.type as Chat['kind'], created_by: incoming.created_by, member_role: incoming.member_role, avatar_path: incoming.avatar_path, description: incoming.description, schedule: incoming.schedule, unread_count: 0 })
+      }
+      return
+    }
+    if (payload.type !== 'message' || !payload.chatId || (!payload.text && !payload.attachment) || !payload.authorId) return
+    const chat = chats.value.find((item) => item.id === payload.chatId)
+    const own = payload.authorId === currentUserId.value
+    if (chat) {
+      chat.preview = payload.text || (payload.attachment ? `📎 ${payload.attachment.name}` : '')
+      chat.last_message = chat.preview
+      chat.last_message_at = payload.createdAt || new Date().toISOString()
+      chat.time = messageTime(chat.last_message_at)
+      chats.value = [chat, ...chats.value.filter((item) => item.id !== chat.id)]
+      if (!own && payload.chatId !== selectedChatId.value) chat.unread_count = (chat.unread_count || 0) + 1
+    }
+    if (payload.chatId === selectedChatId.value) {
+      messages.value.push({ id: payload.messageId, chat_id: payload.chatId, author_id: payload.authorId, author_name: payload.authorName, text: payload.text || '', created_at: payload.createdAt || new Date().toISOString(), own, attachments: payload.attachment ? [payload.attachment] : [] })
+      scrollMessagesToBottom()
+      void fetch(`/api/chats/${payload.chatId}/read`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+    }
   }
   const response = await fetch('/api/chats', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
   if (!response?.ok) return
-  const payload = await response.json() as { chats: Array<{ id: number; name: string | null; type: string; created_by?: number; avatar_path?: string | null }> }
-  chats.value = payload.chats.map((chat) => ({ id: chat.id, name: chat.name || 'Личный чат', preview: '', time: '', initials: (chat.name || 'Ч').slice(0, 2).toUpperCase(), kind: chat.type === 'private' ? 'chat' : chat.type as Chat['kind'], created_by: chat.created_by, avatar_path: chat.avatar_path }))
+  const payload = await response.json() as { chats: Array<{ id: number; name: string | null; type: string; created_by?: number; member_role?: string; avatar_path?: string | null; description?: string | null; schedule?: string | null; unread_count?: number; last_message?: string | null; last_message_at?: string | null }> }
+  chats.value = payload.chats.map((chat) => ({ id: chat.id, name: chat.name || 'Личный чат', preview: chat.last_message || '', time: chat.last_message_at ? messageTime(chat.last_message_at) : '', initials: (chat.name || 'Ч').slice(0, 2).toUpperCase(), kind: chat.type === 'private' ? 'chat' : chat.type as Chat['kind'], created_by: chat.created_by, member_role: chat.member_role, avatar_path: chat.avatar_path, description: chat.description, schedule: chat.schedule, unread_count: chat.unread_count || 0, last_message: chat.last_message, last_message_at: chat.last_message_at }))
 })
 
 onUnmounted(() => {
   socket?.close()
   document.removeEventListener('pointerdown', handleOutsideClick)
+  window.removeEventListener('focus', refreshOnFocus)
 })
+
+async function refreshChats(token = sessionStorage.getItem('art-token') || '') {
+  if (!token) return
+  const response = await fetch('/api/chats', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+  if (!response?.ok) return
+  const payload = await response.json() as { chats: Array<{ id: number; name: string | null; type: string; created_by?: number; member_role?: string; avatar_path?: string | null; description?: string | null; schedule?: string | null; unread_count?: number; last_message?: string | null; last_message_at?: string | null }> }
+  const selectedId = selectedChatId.value
+  chats.value = payload.chats.map((chat) => ({ id: chat.id, name: chat.name || 'Личный чат', preview: chat.last_message || '', time: chat.last_message_at ? messageTime(chat.last_message_at) : '', initials: (chat.name || 'Ч').slice(0, 2).toUpperCase(), kind: chat.type === 'private' ? 'chat' : chat.type as Chat['kind'], created_by: chat.created_by, member_role: chat.member_role, avatar_path: chat.avatar_path, description: chat.description, schedule: chat.schedule, unread_count: chat.id === selectedId ? 0 : chat.unread_count || 0, last_message: chat.last_message, last_message_at: chat.last_message_at }))
+}
+
+function refreshOnFocus() {
+  void refreshChats()
+}
 
 function handleOutsideClick(event: PointerEvent) {
   const target = event.target
@@ -99,15 +199,57 @@ function handleOutsideClick(event: PointerEvent) {
 
 function sendMessage() {
   messageError.value = ''
+  attachmentError.value = ''
   if (!selectedChat.value) return
   if (!socket || socket.readyState !== WebSocket.OPEN) { messageError.value = 'Соединение с сервером не установлено'; return }
-  if (!messageText.value.trim()) return
+  if (!messageText.value.trim() && !pendingAttachment.value) return
   if (editingMessageId.value) {
     void editMessage()
     return
   }
-  socket.send(JSON.stringify({ chatId: selectedChat.value.id, text: messageText.value.trim() }))
+  socket.send(JSON.stringify({ chatId: selectedChat.value.id, text: messageText.value.trim(), attachment: pendingAttachment.value }))
   messageText.value = ''
+  pendingAttachment.value = null
+  if (attachmentInput.value) attachmentInput.value.value = ''
+  scrollMessagesToBottom()
+}
+
+function openAttachmentPicker() {
+  attachmentError.value = ''
+  attachmentInput.value?.click()
+}
+
+async function uploadAttachment(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  const token = sessionStorage.getItem('art-token')
+  if (!file || !token) return
+  attachmentError.value = ''
+  attachmentUploading.value = true
+  const formData = new FormData()
+  formData.append('file', file)
+  const response = await fetch('/api/uploads', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: formData }).catch(() => null)
+  attachmentUploading.value = false
+  if (!response?.ok) {
+    attachmentError.value = 'Не удалось загрузить файл. Максимальный размер — 25 МБ.'
+    input.value = ''
+    return
+  }
+  const payload = await response.json() as { attachment: { path: string; name: string; size: number; type: string } }
+  pendingAttachment.value = payload.attachment
+  input.value = ''
+}
+
+function removePendingAttachment() {
+  pendingAttachment.value = null
+  if (attachmentInput.value) attachmentInput.value.value = ''
+}
+
+function formatFileSize(size: number) {
+  if (!size) return ''
+  if (size < 1024) return `${size} Б`
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} КБ`
+  return `${(size / 1024 / 1024).toFixed(1)} МБ`
 }
 
 function startEditing(message: Message) {
@@ -153,9 +295,38 @@ async function deleteMessage(message: Message) {
   selectedMessageId.value = null
 }
 
+async function deleteChat() {
+  if (!selectedChat.value) return
+  const chat = selectedChat.value
+  const kind = chat.kind === 'channel' ? 'канал' : chat.kind === 'group' ? 'группу' : 'чат'
+  if (!window.confirm(`Удалить ${kind} «${chat.name}» и всю историю сообщений?`)) return
+  const token = sessionStorage.getItem('art-token') || ''
+  const response = await fetch(`/api/chats/${chat.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+  if (!response?.ok) { chatEditError.value = 'Удалить чат может только владелец или администратор'; return }
+  chats.value = chats.value.filter((item) => item.id !== chat.id)
+  selectedChatId.value = null
+  messages.value = []
+  pinnedMessages.value = []
+  chatMenuOpen.value = false
+}
+
+function addEmoji(emoji: string) {
+  messageText.value += emoji
+  showEmojiPicker.value = false
+}
+
 function scrollToMessage(messageId?: number) {
   if (!messageId) return
   document.getElementById(`message-${messageId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+function openChatMenu() {
+  chatMenuOpen.value = !chatMenuOpen.value
+  if (!chatMenuOpen.value) return
+  chatName.value = selectedChat.value?.name || ''
+  chatDescription.value = selectedChat.value?.description || ''
+  chatSchedule.value = selectedChat.value?.schedule || ''
+  chatEditError.value = ''
 }
 
 async function saveChatSettings() {
@@ -166,6 +337,8 @@ async function saveChatSettings() {
   const token = sessionStorage.getItem('art-token')
   const formData = new FormData()
   formData.append('name', chatName.value.trim())
+  formData.append('description', chatDescription.value.slice(0, 160))
+  formData.append('schedule', chatSchedule.value.slice(0, 160))
   const file = chatAvatarInput.value?.files?.[0]
   if (file) formData.append('avatar', file)
   const response = await fetch(`/api/chats/${selectedChat.value.id}`, { method: 'PATCH', headers: { Authorization: `Bearer ${token || ''}` }, body: formData }).catch(() => null)
@@ -173,10 +346,12 @@ async function saveChatSettings() {
     chatEditError.value = 'Изменять чат может только владелец';
     return
   }
-  const payload = await response.json() as { chat: { name: string; avatar_path?: string | null } }
+  const payload = await response.json() as { chat: { name: string; description?: string | null; schedule?: string | null; avatar_path?: string | null } }
   const localChat = chats.value.find((chat) => chat.id === selectedChat.value?.id)
   if (localChat) {
     localChat.name = payload.chat.name;
+    localChat.description = payload.chat.description || '';
+    localChat.schedule = payload.chat.schedule || '';
     localChat.initials = payload.chat.name.slice(0, 2).toUpperCase();
     localChat.avatar_path = payload.chat.avatar_path
   }
@@ -195,23 +370,30 @@ async function resetChatAvatar() {
 
 async function selectChat(chatId: number) {
   selectedChatId.value = chatId
+  const chat = chats.value.find((item) => item.id === chatId)
+  if (chat) chat.unread_count = 0
   messages.value = []
   pinnedMessages.value = []
   messageError.value = ''
+  attachmentError.value = ''
+  pendingAttachment.value = null
   const token = sessionStorage.getItem('art-token')
   if (!token) return
+  await fetch(`/api/chats/${chatId}/read`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
   const response = await fetch(`/api/chats/${chatId}/messages`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
   if (!response?.ok) {
     messageError.value = 'Не удалось загрузить сообщения';
     return
   }
   const payload = await response.json() as { messages: Message[]; pinnedMessages?: Message[] }
+  const ownUserId = currentUserIdFromToken(token)
   messages.value = payload.messages.map((message) => ({
-    ...message, own: message.author_id === Number(JSON.parse(atob(token.split('.')[1])).sub)
-  }))
+     ...message, own: message.author_id === ownUserId
+    }))
   pinnedMessages.value = (payload.pinnedMessages || []).map((message) => ({
-    ...message, own: message.author_id === Number(JSON.parse(atob(token.split('.')[1])).sub)
+    ...message, own: message.author_id === ownUserId
   }))
+  scrollMessagesToBottom()
 }
 
 function openAvatarPicker() {
@@ -228,6 +410,8 @@ async function uploadAvatar(event: Event) {
   if (!response?.ok) return
   const payload = await response.json() as { user: { name: string; email: string; role: string; avatarPath?: string | null } }
   sessionStorage.setItem('art-user', JSON.stringify(payload.user))
+  userAvatarPath.value = payload.user.avatarPath || ''
+  profileNotice.value = 'Фотография профиля сохранена'
 }
 
 function openCreation(type: 'chat' | 'group' | 'channel') {
@@ -249,20 +433,18 @@ function openCreation(type: 'chat' | 'group' | 'channel') {
   } else creationError.value = 'Войдите в аккаунт, чтобы выбрать пользователей'
 }
 
-function resetVersionCounter() {
-  clount_cl.value = 0
-}
-
 async function saveProfile() {
+  profileNotice.value = ''
   const token = sessionStorage.getItem('art-token')
-  if (!token || userName.value === 'Гость') return
+  if (!token || userName.value === 'Гость') { profileNotice.value = 'Войдите в аккаунт, чтобы сохранять профиль'; return }
   const response = await fetch('/api/me', { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ name: userNickname.value }) }).catch(() => null)
-  if (!response?.ok) return
+  if (!response?.ok) { profileNotice.value = 'Не удалось сохранить профиль'; return }
   const payload = await response.json() as { user: { name: string; email: string; role: string } }
   userName.value = payload.user.name
   userNickname.value = payload.user.name
   userEmail.value = payload.user.email
   sessionStorage.setItem('art-user', JSON.stringify(payload.user))
+  profileNotice.value = 'Профиль сохранён'
 }
 
 async function logout() {
@@ -286,13 +468,15 @@ async function createChat() {
   if (!token) { creationError.value = 'Нужно войти в аккаунт'; return }
   const type = creationType.value === 'chat' ? 'private' : creationType.value
   const response = await fetch('/api/chats', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ type, name: creationName.value.trim() || null, memberIds: [0, ...selectedUserIds.value] }) }).catch(() => null)
-  const payload = response ? await response.json().catch(() => ({})) as { chat?: { id: number; name: string | null; type: string }; error?: string } : {}
+  const payload = response ? await response.json().catch(() => ({})) as { chat?: { id: number; name: string | null; type: string; created_by?: number; member_role?: string; avatar_path?: string | null; description?: string | null; schedule?: string | null }; error?: string } : {}
   if (!response?.ok || !payload?.chat) {
     creationError.value = payload?.error || 'Не удалось создать чат';
     return
   }
   const chat = payload.chat
-  chats.value.unshift({ id: chat.id, name: chat.name || 'Личный чат', preview: '', time: 'сейчас', initials: (chat.name || 'Ч').slice(0, 2).toUpperCase(), kind: chat.type === 'private' ? 'chat' : chat.type as Chat['kind'] })
+  if (!chats.value.some((item) => item.id === chat.id)) {
+    chats.value.unshift({ id: chat.id, name: chat.name || 'Личный чат', preview: '', time: 'сейчас', initials: (chat.name || 'Ч').slice(0, 2).toUpperCase(), kind: chat.type === 'private' ? 'chat' : chat.type as Chat['kind'], created_by: chat.created_by, member_role: chat.member_role, avatar_path: chat.avatar_path, description: chat.description, schedule: chat.schedule })
+  }
   selectedChatId.value = chat.id
   creationType.value = ''
 }
@@ -311,7 +495,7 @@ async function createChat() {
 
       <template v-if="!isMenuOpen">
         <section class="current-user">
-          <span class="avatar user-avatar">{{ userName.slice(0, 1) }}</span>
+          <img v-if="userAvatarPath" class="avatar user-avatar profile-avatar-image" :src="userAvatarPath" alt="Аватар"><span v-else class="avatar user-avatar">{{ userName.slice(0, 1) }}</span>
           <span>
             <strong>{{ userName }}</strong>
             <small>
@@ -332,11 +516,11 @@ async function createChat() {
           <span>МОИ ЧАТЫ</span>
           <span>{{ visibleChats.length }}</span>
         </div>
-        <nav class="chat-list">
-          <button v-for="chat in visibleChats" :key="chat.id" class="chat-row"
-            :class="{ active: selectedChatId === chat.id }" @click="selectChat(chat.id)"><span
-              class="avatar chat-avatar">{{ chat.initials }}</span><span class="chat-row-content"><strong>{{ chat.name
-                }}</strong><small>{{ chat.preview }}</small></span><time>{{ chat.time }}</time></button>
+      <nav class="chat-list" tabindex="0">
+           <button v-for="chat in visibleChats" :key="chat.id" class="chat-row"
+             :class="{ active: selectedChatId === chat.id }" @click="selectChat(chat.id)"><span
+               class="avatar chat-avatar">{{ chat.initials }}</span><span class="chat-row-content"><strong>{{ chat.name
+                 }}</strong><small>{{ chat.preview }}</small></span><span class="chat-meta"><time>{{ chat.time }}</time><b v-if="chat.unread_count" class="unread-badge">{{ chat.unread_count > 99 ? '99+' : chat.unread_count }}</b></span></button>
           <div v-if="!visibleChats.length" class="empty-list">
             <span>⌁</span>
             <strong>Чатов пока нет</strong>
@@ -351,7 +535,7 @@ async function createChat() {
           <small>Личные данные аккаунта</small>
         </div>
         <div class="profile-photo">
-          <span class="avatar user-avatar">{{ userName.slice(0, 1) }}</span>
+          <img v-if="userAvatarPath" class="avatar user-avatar profile-avatar-image" :src="userAvatarPath" alt="Аватар"><span v-else class="avatar user-avatar">{{ userName.slice(0, 1) }}</span>
           <button @click="openAvatarPicker">Изменить изображение</button>
           <input ref="avatarInput" type="file" accept="image/*" @change="uploadAvatar">
         </div>
@@ -362,10 +546,11 @@ async function createChat() {
           <input :value="userName === 'Гость' ? 'Гостевой режим' : userEmail" readonly>
         </label>
         <button class="save-profile" @click="saveProfile">Сохранить профиль</button>
+        <p v-if="profileNotice" class="profile-notice" role="status">{{ profileNotice }}</p>
         <div class="profile-menu-links">
           <button v-if="clount_cl >= 20" @click="$router.push('/admin-panel')">▣ Админ-панель</button>
           <button @click="clount_cl++">Версия 1.1.5</button>
-          <button @click="resetVersionCounter(); logout()">↪ Выйти</button>
+          <button @click="clount_cl = 0; logout()">↪ Выйти</button>
         </div>
       </section>
     </aside>
@@ -373,8 +558,9 @@ async function createChat() {
     <section class="conversation">
       <header class="conversation-header" v-if="selectedChat">
         <span class="avatar header-avatar">{{ selectedChat.initials }}</span>
-        <span v-if="!isMessageSearchOpen"><strong>{{ selectedChat.name }}</strong>
-          <small>{{ selectedChat.kind === 'channel' ? (selectedChat.created_by === currentUserId ? 'Канал · публикация владельца' : 'Канал · писать может только владелец') : 'Участники чата' }}</small>
+         <span v-if="!isMessageSearchOpen"><strong>{{ selectedChat.name }}</strong>
+           <small class="chat-description">{{ selectedChat.description || (selectedChat.kind === 'channel' ? (isChatAdmin ? 'Канал · публикация администраторов' : 'Канал · писать могут владелец и администраторы') : '') }}</small>
+           <small v-if="selectedChat.schedule" class="chat-schedule">Расписание: {{ selectedChat.schedule }}</small>
         </span>
         <div v-else class="header-search">
           <input v-model="messageSearch" autofocus placeholder="Поиск в сообщениях...">
@@ -385,45 +571,62 @@ async function createChat() {
             @click="isMessageSearchOpen = true">⌕</button>
           <button v-if="isMessageSearchOpen" aria-label="Закрыть поиск"
             @click="isMessageSearchOpen = false; messageSearch = ''">×</button>
-          <button @click="chatMenuOpen = !chatMenuOpen">•••</button>
+          <button @click="openChatMenu">•••</button>
           <div v-if="chatMenuOpen" class="chat-menu">
             <strong>Настройки чата</strong><label>Название<input v-model="chatName"
                 :placeholder="selectedChat.name"></label>
+            <label v-if="isChatAdmin || isAdmin">Описание<textarea
+                v-model="chatDescription" maxlength="160"
+                placeholder="Описание, которое участники увидят под названием"></textarea></label>
             <label class="chat-avatar-picker">Изображение<input ref="chatAvatarInput" type="file"
                 accept="image/*"></label>
             <p v-if="chatEditError">{{ chatEditError }}</p>
             <button v-if="selectedChat.created_by === currentUserId" class="chat-avatar-reset"
               @click="resetChatAvatar">Удалить изображение</button>
-            <button @click="chatName = selectedChat?.name || ''; chatEditError = ''">Сбросить</button>
+            <button v-if="selectedChat.created_by === currentUserId || isAdmin" class="chat-delete-button" @click="deleteChat">Удалить чат</button>
+            <button @click="chatName = selectedChat?.name || ''; chatDescription = selectedChat?.description || ''; chatEditError = ''">Сбросить</button>
             <button class="chat-menu-save" @click="saveChatSettings">Сохранить</button>
           </div>
         </div>
       </header>
       <div v-if="selectedChat && pinnedMessages.length" class="pinned-strip"><span>📌 Закреплено</span><button
-          v-for="pinned in pinnedMessages" :key="pinned.id" @click="scrollToMessage(pinned.id)">{{ pinned.text
+          v-for="pinned in pinnedMessages" :key="pinned.id" @click="scrollToMessage(pinned.id)">{{ pinned.text || '📎 Файл'
           }}</button>
       </div>
-      <div v-if="selectedChat" class="messages" @click.self="selectedMessageId = null">
+      <div v-if="selectedChat" ref="messagesContainer" class="messages" @click.self="selectedMessageId = null">
         <div v-if="!visibleMessages.length" class="message-placeholder"><span>◌</span>
           <h2>{{ messageSearch ? 'Совпадений нет' : 'Переписка пока пустая' }}</h2>
           <p>{{ messageSearch ? 'Измените запрос поиска.' : 'Напишите первое сообщение.' }}</p>
         </div>
-        <div v-for="message in visibleMessages" :id="`message-${message.id}`" :key="message.id || message.created_at"
-          class="message-wrap" :class="{ 'is-selected': selectedMessageId === message.id }"
-          @click="selectedMessageId = message.id || null">
-          <div class="message" :class="{ own: message.own }"><span v-if="!message.own" class="message-author">{{
-            message.author_name || 'Пользователь' }}</span>
-            <p>{{ message.text }}</p><span v-if="message.edited" class="edited-label">изменено</span><span
-              v-if="message.pinned" class="pinned-label">📌 Закреплено</span><time>{{ new
-                Date(message.created_at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) }}</time>
+        <template v-for="(message, index) in visibleMessages" :key="message.id || message.created_at">
+          <div v-if="index === 0 || messageDay(message.created_at) !== messageDay(visibleMessages[index - 1]?.created_at || message.created_at)" class="message-day">{{ messageDay(message.created_at) }}</div>
+          <div :id="`message-${message.id}`" class="message-wrap" :class="{ 'is-selected': selectedMessageId === message.id }" @click="selectedMessageId = message.id || null">
+            <div class="message" :class="{ own: message.own }">
+              <span v-if="!message.own" class="message-author">{{ message.author_name || 'Пользователь' }}</span>
+              <p v-if="message.text || message.deleted">{{ message.text || 'Сообщение удалено' }}</p>
+              <div v-if="message.attachments?.length" class="message-attachments">
+                <template v-for="file in message.attachments" :key="file.path">
+                  <a v-if="file.type?.startsWith('image/')" :href="file.path" target="_blank" rel="noopener" class="image-attachment">
+                    <img :src="file.path" :alt="file.name">
+                  </a>
+                  <a v-else :href="file.path" target="_blank" rel="noopener" :download="file.name" class="file-attachment">
+                    <span class="file-icon">📎</span>
+                    <span class="file-info"><strong>{{ file.name }}</strong><small>{{ formatFileSize(file.size) }}</small></span>
+                  </a>
+                </template>
+              </div>
+              <span v-if="message.deleted" class="edited-label">удалено</span>
+              <span v-else-if="message.edited" class="edited-label">изменено</span>
+              <span v-if="message.pinned" class="pinned-label">📌 Закреплено</span>
+              <time>{{ messageTime(message.created_at) }}</time>
+            </div>
+            <div v-if="selectedMessageId === message.id" class="message-actions">
+              <button v-if="message.own" class="pin-button" @click.stop="startEditing(message)">Изменить</button>
+              <button v-if="message.own || canManageSelectedChat" class="pin-button" @click.stop="deleteMessage(message)">Удалить</button>
+              <button v-if="selectedChat.kind === 'chat' || canManageSelectedChat" class="pin-button" @click.stop="togglePin(message)">{{ message.pinned ? 'Открепить' : 'Закрепить' }}</button>
+            </div>
           </div>
-          <div v-if="selectedMessageId === message.id" class="message-actions"><button v-if="message.own"
-              class="pin-button" @click.stop="startEditing(message)">Изменить</button><button
-              v-if="message.own || selectedChat.kind === 'chat' || selectedChat.created_by === currentUserId"
-              class="pin-button" @click.stop="deleteMessage(message)">Удалить</button><button
-              v-if="selectedChat.kind === 'chat' || selectedChat.created_by === currentUserId" class="pin-button"
-              @click.stop="togglePin(message)">{{ message.pinned ? 'Открепить' : 'Закрепить' }}</button></div>
-        </div>
+        </template>
       </div>
       <div v-else class="message-placeholder">
         <span>▱</span>
@@ -434,13 +637,28 @@ async function createChat() {
       <form class="composer" @submit.prevent="sendMessage">
         <span v-if="editingMessageId" class="editing-label">Редактирование <button type="button"
             @click="cancelEditing">×</button></span>
+        <button type="button" class="attach-button" aria-label="Прикрепить файл"
+          :disabled="!canWriteSelectedChat || attachmentUploading" @click="openAttachmentPicker">{{ attachmentUploading ? '…' : '📎' }}</button>
+        <input ref="attachmentInput" class="attachment-input" type="file"
+          accept="image/*,.pdf,.doc,.docx,.txt,.zip,.rar" @change="uploadAttachment">
+        <div v-if="pendingAttachment || attachmentError" class="pending-attachment">
+          <template v-if="pendingAttachment">
+            <img v-if="pendingAttachment.type.startsWith('image/')" :src="pendingAttachment.path" :alt="pendingAttachment.name">
+            <span class="pending-name">📎 {{ pendingAttachment.name }}
+              <small>{{ formatFileSize(pendingAttachment.size) }}</small></span>
+            <button type="button" aria-label="Убрать файл" @click="removePendingAttachment">×</button>
+          </template>
+          <span v-else class="attachment-error">{{ attachmentError }}</span>
+        </div>
         <input v-model="messageText"
-          :disabled="!selectedChat || (selectedChat.kind === 'channel' && selectedChat.created_by !== currentUserId)"
-          :placeholder="selectedChat?.kind === 'channel' && selectedChat.created_by !== currentUserId ? 'Писать может только владелец канала' : editingMessageId ? 'Изменить сообщение...' : 'Написать сообщение...'">
-        <button type="button" aria-label="Стикеры"
-          :disabled="!selectedChat || (selectedChat.kind === 'channel' && selectedChat.created_by !== currentUserId)">☺</button>
+          :disabled="!canWriteSelectedChat"
+          :placeholder="!canWriteSelectedChat ? 'Писать могут владелец и администраторы канала' : editingMessageId ? 'Изменить сообщение...' : 'Написать сообщение...'">
+        <div class="emoji-wrap"><button type="button" aria-label="Стикеры"
+          :disabled="!canWriteSelectedChat" @click="showEmojiPicker = !showEmojiPicker">☺</button>
+          <div v-if="showEmojiPicker" class="emoji-picker"><button type="button" @click="addEmoji('😀')">😀</button><button type="button" @click="addEmoji('😂')">😂</button><button type="button" @click="addEmoji('👍')">👍</button><button type="button" @click="addEmoji('❤️')">❤️</button><button type="button" @click="addEmoji('🎓')">🎓</button></div>
+        </div>
         <button class="send-button" type="submit"
-          :disabled="!selectedChat || (selectedChat.kind === 'channel' && selectedChat.created_by !== currentUserId)">{{
+          :disabled="!canWriteSelectedChat">{{
             editingMessageId ? '✓' : '↑' }}</button>
       </form>
     </section>
@@ -502,7 +720,10 @@ async function createChat() {
   flex-direction: column;
   background: var(--surface);
   border-right: 1px solid var(--border);
-  min-width: 0
+  min-width: 0;
+  min-height: 0;
+  height: 100dvh;
+  overflow: hidden
 }
 
 .sidebar-header {
@@ -656,9 +877,17 @@ async function createChat() {
 }
 
 .chat-list {
-  overflow: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 0 12px
 }
+
+.message-day{align-self:center;margin:10px 0 16px;padding:5px 10px;border:1px solid var(--border);border-radius:999px;background:#111b34;color:#8290b5;font-size:10px}
 
 .chat-row {
   width: 100%;
@@ -714,6 +943,8 @@ async function createChat() {
   color: #6e7d9e;
   font-size: 9px
 }
+
+.chat-meta{display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:none}.unread-badge{display:grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:#536be5;color:#fff;font-size:9px;font-weight:700}
 
 .empty-list {
   display: grid;
@@ -831,6 +1062,9 @@ async function createChat() {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  height: 100dvh;
+  overflow: hidden;
   background: #0a1021
 }
 
@@ -913,6 +1147,10 @@ async function createChat() {
 }
 
 .composer {
+  position: relative;
+  flex: 0 0 78px;
+  min-height: 78px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -935,11 +1173,38 @@ async function createChat() {
 }
 
 .composer>button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
   border: 0;
+  border-radius: 9px;
   background: none;
   color: #8290b5;
   font-size: 21px;
   cursor: pointer
+}
+
+.composer .emoji-wrap>button {
+  width: 38px;
+  height: 38px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #111a32;
+  color: #c3ccee;
+  transition: background .15s, border-color .15s, color .15s;
+}
+
+.composer .emoji-wrap>button:hover:not(:disabled) {
+  border-color: #465bb9;
+  background: #19264a;
+  color: #fff;
+}
+
+.composer .emoji-wrap>button:disabled {
+  cursor: not-allowed;
+  opacity: .38;
 }
 
 .send-button {
@@ -952,6 +1217,109 @@ async function createChat() {
 
 .send-button:disabled {
   opacity: .4
+}
+
+.attachment-input {
+  display: none !important
+}
+
+.attach-button:disabled {
+  opacity: .4;
+  cursor: not-allowed
+}
+
+.pending-attachment {
+  position: absolute;
+  left: 34px;
+  right: 34px;
+  bottom: 76px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #111a32;
+  box-shadow: 0 8px 25px #0008;
+  color: #c3ccee;
+  font-size: 10px
+}
+
+.pending-attachment img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 6px
+}
+
+.pending-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap
+}
+
+.pending-attachment>button {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: #91a0c0;
+  font-size: 16px;
+  cursor: pointer
+}
+
+.attachment-error {
+  color: #ff8f9f
+}
+
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px
+}
+
+.image-attachment img {
+  display: block;
+  max-width: 260px;
+  max-height: 200px;
+  border-radius: 8px
+}
+
+.file-attachment {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #2a3758;
+  border-radius: 8px;
+  background: #101a32;
+  color: #dbe3ff;
+  text-decoration: none
+}
+
+.file-icon {
+  font-size: 16px
+}
+
+.file-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px
+}
+
+.file-info strong {
+  font-size: 10px;
+  font-weight: 500
+}
+
+.file-info small {
+  color: #8290b5;
+  font-size: 9px
 }
 
 .modal-layer {
@@ -1163,6 +1531,16 @@ async function createChat() {
   font-size: 11px
 }
 
+.profile-notice{margin:8px 0 0;color:#63d5a5;font-size:10px}
+.chat-delete-button{display:block!important;width:100%;margin-top:8px;color:#ff9aa8!important}
+.emoji-wrap{position:relative;display:flex}
+.emoji-picker{position:absolute;right:0;bottom:44px;z-index:8;display:flex;gap:4px;padding:8px;border:1px solid var(--border);border-radius:9px;background:#111b34;box-shadow:0 8px 25px #0008}
+.emoji-picker button{width:30px!important;height:30px!important;border:0!important;background:none!important;font-size:16px!important;cursor:pointer}
+.chat-list{flex:1 1 auto;height:0;min-height:0;overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable;overscroll-behavior:contain}
+.chat-avatar-picker{display:flex!important;flex-direction:column;gap:7px;margin:10px 0;padding:10px;border:1px dashed #45557e;border-radius:8px;color:#a7b5d6!important;cursor:pointer}
+.chat-avatar-picker input{display:block!important;width:100%;height:auto!important;margin:0!important;padding:0!important;border:0!important;color:#8290b5}
+.chat-menu>button{display:block!important;margin:8px 0 0}
+
 .profile-menu-links button {
   background: none !important
 }
@@ -1172,8 +1550,12 @@ async function createChat() {
 }
 
 .messages {
-  flex: 1;
-  overflow: auto;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
   padding: 28px clamp(22px, 7vw, 100px)
 }
 
@@ -1392,7 +1774,8 @@ async function createChat() {
 }
 
 .composer {
-  flex: none
+  flex: 0 0 78px;
+  min-height: 78px
 }
 
 .conversation-header,
@@ -1407,6 +1790,7 @@ async function createChat() {
 .chat-avatar-reset {
   color: #ff9aa7 !important
 }
+.chat-schedule{color:#aab8e0!important;font-size:10px!important}
 
 .header-search {
   display: flex;
@@ -1501,6 +1885,46 @@ async function createChat() {
   font: 10px Inter
 }
 
+.chat-menu textarea {
+  display: block;
+  width: 100%;
+  min-height: 64px;
+  box-sizing: border-box;
+  margin-top: 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #080e20;
+  color: var(--text);
+  padding: 8px;
+  font: 10px Inter;
+  resize: vertical
+}
+
+.chat-menu .chat-avatar-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 9px 0;
+  padding: 9px;
+  border: 1px dashed #45557e;
+  border-radius: 8px;
+  color: #a7b5d6;
+  cursor: pointer
+}
+
+.chat-menu .chat-avatar-picker input {
+  display: block;
+  width: 100%;
+  height: auto;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: #8290b5;
+  font: 10px Inter
+}
+
 .chat-avatar-picker input {
   height: auto;
   border: 0;
@@ -1523,9 +1947,14 @@ async function createChat() {
 }
 
 .chat-menu .chat-menu-save {
-  padding: 8px 11px;
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 10px;
+  padding: 10px 11px;
   border-radius: 6px;
   background: #1726ad;
-  color: #fff
+  color: #fff;
+  text-align: center
 }
 </style>

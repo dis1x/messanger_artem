@@ -33,7 +33,7 @@ router.beforeEach(async (to) => {
   try {
     const response = await fetch('/api/me', { headers: { Authorization: `Bearer ${token}` } })
     const payload = await response.json() as { user?: { email?: string; role?: string } }
-    if (response.ok && payload.user?.email?.toLowerCase() === 'tarachyovaa@mer.ci.nsu.ru' && payload.user.role === 'admin') return true
+    if (response.ok && payload.user?.role === 'admin') return true
   } catch { /* API недоступен, доступ закрывается */ }
   return '/chats'
 })

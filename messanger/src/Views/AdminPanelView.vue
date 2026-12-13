@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 type User = { id: number; email: string; role: string; name: string; avatar_path: string | null; status: string; study_group: string | null }
-type Chat = { id: number; name: string | null; type: string; discipline: string | null; study_group: string | null }
+type Chat = { id: number; name: string | null; type: string; discipline: string | null; study_group: string | null; description?: string | null; schedule?: string | null; avatar_path?: string | null }
 
 const selectedUser = ref<number | null>(null)
 const users = ref<User[]>([])
@@ -14,8 +14,17 @@ const saveError = ref('')
 const newPassword = ref('')
 const section = ref('')
 const sectionData = ref<unknown[]>([])
+const chatForm = ref({ type: 'group', name: '', description: '', memberIds: [] as number[], adminIds: [] as number[] })
+const adminChatAvatarInput = ref<HTMLInputElement | null>(null)
+const editingChatId = ref<number | null>(null)
+const chatFormMessage = ref('')
 const selectedUserData = computed(() => users.value.find((user) => user.id === selectedUser.value) ?? null)
-const userChats = computed(() => chats.value)
+const isMainAdmin = computed(() => {
+  try {
+    const user = JSON.parse(sessionStorage.getItem('art-user') || 'null') as { email?: string } | null
+    return (user?.email || '').toLowerCase() === 'tarachyovaa@mer.ci.nsu.ru'
+  } catch { return false }
+})
 const roleNames: Record<string, string> = { admin: 'Администратор', student: 'Ученик', teacher: 'Преподаватель' }
 
 async function loadUsers() {
@@ -89,14 +98,63 @@ async function openAdminSection(name: string) {
   section.value = name
   sectionData.value = []
   const token = sessionStorage.getItem('art-token') || ''
-  if (name === 'logs') {
-    const response = await fetch('/api/admin/logs', { headers: { Authorization: `Bearer ${token}` } })
-    if (response.ok) sectionData.value = (await response.json() as { logs: unknown[] }).logs
-  }
   if (name === 'groups' && selectedUser.value) {
     const response = await fetch(`/api/admin/chats?userId=${selectedUser.value}`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
     if (response?.ok) sectionData.value = (await response.json() as { chats: unknown[] }).chats
   }
+}
+
+function toggleChatMember(id: number) {
+  chatForm.value.memberIds = chatForm.value.memberIds.includes(id)
+    ? chatForm.value.memberIds.filter((item) => item !== id)
+    : [...chatForm.value.memberIds, id]
+}
+
+function toggleChatAdmin(id: number) {
+  chatForm.value.adminIds = chatForm.value.adminIds.includes(id)
+    ? chatForm.value.adminIds.filter((item) => item !== id)
+    : [...chatForm.value.adminIds, id]
+}
+
+async function createAdminChat() {
+  chatFormMessage.value = ''
+  if (!chatForm.value.name.trim() || !chatForm.value.memberIds.length) {
+    chatFormMessage.value = 'Укажите название и выберите участников'
+    return
+  }
+  const token = sessionStorage.getItem('art-token') || ''
+  const response = await fetch('/api/chats', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ ...chatForm.value, name: chatForm.value.name.trim() })
+  }).catch(() => null)
+  if (!response?.ok) {
+    chatFormMessage.value = 'Не удалось создать пространство'
+    return
+  }
+  const payload = await response.json() as { chat: Chat }
+  let createdChat = payload.chat
+  const file = adminChatAvatarInput.value?.files?.[0]
+  if (file) {
+    const formData = new FormData()
+    formData.append('avatar', file)
+    const uploadResponse = await fetch(`/api/chats/${createdChat.id}`, { method: 'PATCH', headers: { Authorization: `Bearer ${token}` }, body: formData }).catch(() => null)
+    if (uploadResponse?.ok) createdChat = (await uploadResponse.json() as { chat: Chat }).chat
+    if (adminChatAvatarInput.value) adminChatAvatarInput.value.value = ''
+  }
+  chats.value.unshift(createdChat)
+  sectionData.value.unshift(createdChat)
+  chatFormMessage.value = 'Пространство создано'
+  chatForm.value = { type: 'group', name: '', description: '', memberIds: [], adminIds: [] }
+}
+
+async function deleteAdminChat(chat: Chat) {
+  if (!window.confirm(`Удалить «${chat.name || 'Личный чат'}» и всю историю?`)) return
+  const response = await fetch(`/api/chats/${chat.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${sessionStorage.getItem('art-token') || ''}` } }).catch(() => null)
+  if (!response?.ok) { saveError.value = 'Не удалось удалить пространство'; return }
+  chats.value = chats.value.filter((item) => item.id !== chat.id)
+  sectionData.value = sectionData.value.filter((item) => (item as Chat).id !== chat.id)
+  saveError.value = 'Пространство удалено'
 }
 
 async function downloadBackup() {
@@ -112,6 +170,67 @@ async function downloadBackup() {
 }
 
 onMounted(loadUsers)
+
+async function editAdminChat(chat: Chat) {
+  editingChatId.value = chat.id
+  chatForm.value = {
+    type: chat.type,
+    name: chat.name || '',
+    description: chat.description || '',
+    memberIds: [],
+    adminIds: [],
+  }
+  const token = sessionStorage.getItem('art-token') || ''
+  const response = await fetch(`/api/admin/chats/${chat.id}/members`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null)
+  if (!response?.ok) return
+  const payload = await response.json() as { members: Array<{ id: number; member_role: string }> }
+  chatForm.value.memberIds = payload.members.map((member) => member.id)
+  chatForm.value.adminIds = payload.members.filter((member) => member.member_role === 'admin').map((member) => member.id)
+  document.querySelector('.admin-create-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+function cancelChatEditing() {
+  editingChatId.value = null
+  chatForm.value = { type: 'group', name: '', description: '', memberIds: [], adminIds: [] }
+  chatFormMessage.value = ''
+  if (adminChatAvatarInput.value) adminChatAvatarInput.value.value = ''
+}
+
+async function saveAdminChatEdits() {
+  if (!editingChatId.value) return createAdminChat()
+  const token = sessionStorage.getItem('art-token') || ''
+  const formData = new FormData()
+  formData.append('name', chatForm.value.name.trim())
+  formData.append('description', chatForm.value.description.slice(0, 160))
+  const file = adminChatAvatarInput.value?.files?.[0]
+  if (file) formData.append('avatar', file)
+  if (chatForm.value.memberIds.length) formData.append('memberIds', JSON.stringify(chatForm.value.memberIds))
+  formData.append('adminIds', JSON.stringify(chatForm.value.adminIds))
+  const response = await fetch(`/api/chats/${editingChatId.value}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${token}` },
+    body: formData,
+  }).catch(() => null)
+  if (!response?.ok) {
+    chatFormMessage.value = 'Не удалось сохранить пространство'
+    return
+  }
+  const payload = await response.json() as { chat: Chat }
+  const chatIndex = chats.value.findIndex((item) => item.id === payload.chat.id)
+  if (chatIndex >= 0) chats.value[chatIndex] = payload.chat
+  const sectionIndex = sectionData.value.findIndex((item) => (item as Chat).id === payload.chat.id)
+  if (sectionIndex >= 0) sectionData.value[sectionIndex] = payload.chat
+  editingChatId.value = null
+  if (adminChatAvatarInput.value) adminChatAvatarInput.value.value = ''
+  chatFormMessage.value = 'Изменения сохранены'
+  chatForm.value = { type: 'group', name: '', description: '', memberIds: [], adminIds: [] }
+}
+
+async function removeAdminChatIcon(chat: Chat) {
+  const response = await fetch(`/api/chats/${chat.id}/avatar`, { method: 'DELETE', headers: { Authorization: `Bearer ${sessionStorage.getItem('art-token') || ''}` } }).catch(() => null)
+  if (!response?.ok) { saveError.value = 'Не удалось удалить иконку'; return }
+  chat.avatar_path = null
+}
 </script>
 
 <template>
@@ -170,35 +289,45 @@ onMounted(loadUsers)
           <div v-else class="empty-state">Выберите пользователя</div>
         </section>
       </div>
-      <section class="panel channels-panel">
+      <section class="panel admin-create-panel">
         <div class="panel-title">
           <div>
-            <h2>Чаты и каналы</h2>
-            <p>{{ selectedUserData ? `Пространства пользователя ${selectedUserData.email}` : 'Выберите пользователя, чтобы увидеть его пространства' }}</p>
+            <h2>{{ editingChatId ? 'Редактировать пространство' : 'Создать пространство' }}</h2>
+            <p>{{ editingChatId ? 'Измените название, описание и администраторов' : 'Чат, группа или канал дисциплины' }}</p>
           </div>
         </div>
-        <div v-for="chat in userChats" :key="chat.id" class="table-row">
-          <strong>{{ chat.name || 'Личный чат' }}</strong>
-          <span>{{ chat.type === 'channel' ? 'Канал' : chat.type === 'group' ? 'Группа' : 'Личный чат' }}</span>
-          <span>{{ chat.discipline || chat.study_group || '' }}</span>
-        </div>
-        <div v-if="selectedUserData && !userChats.length" class="empty-state">У выбранного пользователя нет чатов и
-          каналов
+        <div class="admin-create-form">
+          <select v-model="chatForm.type">
+            <option value="private">Личный чат</option>
+            <option value="group">Группа</option>
+            <option value="channel">Канал дисциплины</option>
+          </select>
+          <input v-model="chatForm.name" placeholder="Название">
+          <label>Описание<textarea v-model="chatForm.description" maxlength="160" placeholder="Описание, которое участники увидят под названием"></textarea></label>
+          <label class="chat-avatar-picker">Иконка<input ref="adminChatAvatarInput" type="file" accept="image/*"></label>
+          <div class="admin-member-list"><label v-for="user in users" :key="user.id"><input type="checkbox"
+                :checked="chatForm.memberIds.includes(user.id)" @change="toggleChatMember(user.id)"><span>{{ user.name
+                  ||
+                user.email }}</span><input type="checkbox" :disabled="!chatForm.memberIds.includes(user.id)"
+                :checked="chatForm.adminIds.includes(user.id)"
+                @change="toggleChatAdmin(user.id)"><small>админ</small></label>
+          </div>
+          <p v-if="chatFormMessage" class="save-error">{{ chatFormMessage }}</p><button class="save-user"
+            @click="editingChatId ? saveAdminChatEdits() : createAdminChat()">{{ editingChatId ? 'Сохранить изменения' : 'Создать' }}</button>
+          <button v-if="editingChatId" class="save-user secondary" @click="cancelChatEditing">Отмена</button>
         </div>
       </section>
       <section class="admin-sections">
         <button @click="openAdminSection('groups')">Группы</button>
         <button @click="openAdminSection('access')">Права доступа</button>
-        <button @click="openAdminSection('logs')">Логи</button>
         <button @click="downloadBackup">Резервное копирование</button>
       </section>
       <section v-if="section" class="panel admin-section-result">
         <div class="panel-title">
           <div>
-            <h2>{{ section === 'groups' ? 'Группы и каналы' : section === 'access' ? 'Права доступа' : 'Логи' }}</h2>
+            <h2>{{ section === 'groups' ? 'Группы и каналы' : 'Права доступа' }}</h2>
             <p>{{ section === 'access' ? 'Изменяйте данные выбранного пользователя' : section === 'groups' ? 'Чаты и каналы выбранного пользователя' : 'Данные загружаются из базы ART' }}</p>
           </div>
-          <button @click="section = ''">×</button>
         </div>
         <template v-if="section === 'access'">
           <div v-if="!selectedUserData" class="empty-state">Сначала выберите пользователя</div>
@@ -210,7 +339,7 @@ onMounted(loadUsers)
               <select v-model="selectedRole">
                 <option value="student">Ученик</option>
                 <option value="teacher">Преподаватель</option>
-                <option value="admin">Администратор</option>
+                <option value="admin" :disabled="!isMainAdmin">Администратор</option>
               </select>
             </label>
             <label>Новый пароль пользователя
@@ -231,11 +360,11 @@ onMounted(loadUsers)
           <div v-for="chat in sectionData as Chat[]" :key="chat.id" class="table-row">
             <strong>{{ chat.name || 'Личный чат' }}</strong>
             <span>{{ chat.type === 'channel' ? 'Канал' : chat.type === 'group' ? 'Группа' : 'Личный чат' }}</span>
-            <span>{{ chat.discipline || chat.study_group || '' }}</span>
+            <span>{{ chat.description || chat.discipline || '' }}</span>
+            <button class="table-edit" @click="editAdminChat(chat)">Изменить</button><button class="table-delete" @click="deleteAdminChat(chat)">Удалить</button>
           </div>
         </template>
-        <div v-else class="empty-state">{{ sectionData.length ? JSON.stringify(sectionData) : 'Записей пока нет' }}
-        </div>
+        <div v-else class="empty-state">Выберите пользователя для управления правами</div>
       </section>
     </section>
   </main>
@@ -501,14 +630,10 @@ onMounted(loadUsers)
   font-size: 11px
 }
 
-.channels-panel {
-  margin-top: 22px
-}
-
 .table-row {
   display: grid;
-  grid-template-columns: 1.4fr .8fr 1fr;
-  gap: 15px;
+  grid-template-columns: 1.2fr .6fr 1.4fr auto auto;
+  gap: 12px;
   align-items: center;
   min-height: 52px;
   padding: 0 22px;
@@ -521,11 +646,134 @@ onMounted(loadUsers)
   color: #cbd3e9
 }
 
+.table-edit {
+  border: 0;
+  background: none;
+  color: #8292ff;
+  font: 10px Inter;
+  cursor: pointer
+}
+
+.table-edit:hover {
+  color: #fff
+}
+
+.table-delete {
+  border: 0;
+  background: none;
+  color: #ff9aa8;
+  font: 10px Inter;
+  cursor: pointer
+}
+
+.table-delete:hover {
+  color: #fff
+}
+
 .admin-sections {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
   gap: 10px;
   margin-top: 22px
+}
+
+.admin-create-panel {
+  margin-top: 22px
+}
+
+.admin-create-form {
+  display: grid;
+  gap: 10px;
+  padding: 0 22px 22px
+}
+
+.admin-create-form>input,
+.admin-create-form>select,
+.admin-create-form>textarea {
+  height: 40px;
+  border: 1px solid #293657;
+  border-radius: 8px;
+  background: #080e20;
+  color: #eef2ff;
+  padding: 0 10px;
+  font: 11px Inter
+}
+
+.admin-create-form>textarea{height:76px;padding-top:10px;resize:vertical}
+
+.admin-create-form>label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #8290b5;
+  font-size: 10px
+}
+
+.admin-create-form>label input,
+.admin-create-form>label textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #293657;
+  border-radius: 8px;
+  background: #080e20;
+  color: #eef2ff;
+  padding: 0 10px;
+  font: 11px Inter
+}
+
+.admin-create-form>label input {
+  height: 40px
+}
+
+.admin-create-form>label textarea {
+  min-height: 76px;
+  padding: 10px;
+  resize: vertical
+}
+
+.admin-create-form>label.chat-avatar-picker {
+  padding: 10px;
+  border: 1px dashed #45557e;
+  border-radius: 8px;
+  color: #a7b5d6;
+  cursor: pointer
+}
+
+.admin-create-form>label.chat-avatar-picker input {
+  height: auto;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  color: #8290b5
+}
+
+.admin-member-list {
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid #202b49;
+  border-radius: 8px
+}
+
+.admin-member-list label {
+  display: grid;
+  grid-template-columns: 20px 1fr 20px 40px;
+  align-items: center;
+  gap: 7px;
+  padding: 9px;
+  border-bottom: 1px solid #202b49;
+  color: #bdc7df;
+  font-size: 10px
+}
+
+.admin-member-list small {
+  color: #8290b5;
+  font-size: 9px
+}
+
+.admin-create-form .save-user {
+  width: 100%;
+  margin: 0
 }
 
 .admin-sections button {
@@ -553,7 +801,7 @@ onMounted(loadUsers)
   }
 
   .admin-sections {
-    grid-template-columns: 1fr 1fr
+    grid-template-columns: 1fr
   }
 }
 
