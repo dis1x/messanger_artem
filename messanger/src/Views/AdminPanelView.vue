@@ -293,7 +293,8 @@ async function removeAdminChatIcon(chat: Chat) {
         <div class="panel-title">
           <div>
             <h2>{{ editingChatId ? 'Редактировать пространство' : 'Создать пространство' }}</h2>
-            <p>{{ editingChatId ? 'Измените название, описание и администраторов' : 'Чат, группа или канал дисциплины' }}</p>
+            <p>{{ editingChatId ? 'Измените название, описание и администраторов' : 'Чат, группа или канал дисциплины'
+              }}</p>
           </div>
         </div>
         <div class="admin-create-form">
@@ -303,17 +304,18 @@ async function removeAdminChatIcon(chat: Chat) {
             <option value="channel">Канал дисциплины</option>
           </select>
           <input v-model="chatForm.name" placeholder="Название">
-          <label>Описание<textarea v-model="chatForm.description" maxlength="160" placeholder="Описание, которое участники увидят под названием"></textarea></label>
-          <label class="chat-avatar-picker">Иконка<input ref="adminChatAvatarInput" type="file" accept="image/*"></label>
+          <label>Описание<textarea v-model="chatForm.description" maxlength="160"
+              placeholder="Описание, которое участники увидят под названием"></textarea></label>
+          <label class="chat-avatar-picker">Иконка<input ref="adminChatAvatarInput" type="file"
+              accept="image/*"></label>
           <div class="admin-member-list"><label v-for="user in users" :key="user.id"><input type="checkbox"
-                :checked="chatForm.memberIds.includes(user.id)" @change="toggleChatMember(user.id)"><span>{{ user.name
-                  ||
-                user.email }}</span><input type="checkbox" :disabled="!chatForm.memberIds.includes(user.id)"
-                :checked="chatForm.adminIds.includes(user.id)"
+                :checked="chatForm.memberIds.includes(user.id)" @change="toggleChatMember(user.id)"><span>{{ user.name|| user.email }}</span>
+                <input type="checkbox" :disabled="!chatForm.memberIds.includes(user.id)":checked="chatForm.adminIds.includes(user.id)"
                 @change="toggleChatAdmin(user.id)"><small>админ</small></label>
           </div>
           <p v-if="chatFormMessage" class="save-error">{{ chatFormMessage }}</p><button class="save-user"
-            @click="editingChatId ? saveAdminChatEdits() : createAdminChat()">{{ editingChatId ? 'Сохранить изменения' : 'Создать' }}</button>
+            @click="editingChatId ? saveAdminChatEdits() : createAdminChat()">{{ editingChatId ? 'Сохранить изменения' :
+            'Создать' }}</button>
           <button v-if="editingChatId" class="save-user secondary" @click="cancelChatEditing">Отмена</button>
         </div>
       </section>
@@ -361,7 +363,8 @@ async function removeAdminChatIcon(chat: Chat) {
             <strong>{{ chat.name || 'Личный чат' }}</strong>
             <span>{{ chat.type === 'channel' ? 'Канал' : chat.type === 'group' ? 'Группа' : 'Личный чат' }}</span>
             <span>{{ chat.description || chat.discipline || '' }}</span>
-            <button class="table-edit" @click="editAdminChat(chat)">Изменить</button><button class="table-delete" @click="deleteAdminChat(chat)">Удалить</button>
+            <button class="table-edit" @click="editAdminChat(chat)">Изменить</button><button class="table-delete"
+              @click="deleteAdminChat(chat)">Удалить</button>
           </div>
         </template>
         <div v-else class="empty-state">Выберите пользователя для управления правами</div>
@@ -700,7 +703,11 @@ async function removeAdminChatIcon(chat: Chat) {
   font: 11px Inter
 }
 
-.admin-create-form>textarea{height:76px;padding-top:10px;resize:vertical}
+.admin-create-form>textarea {
+  height: 76px;
+  padding-top: 10px;
+  resize: vertical
+}
 
 .admin-create-form>label {
   display: flex;
